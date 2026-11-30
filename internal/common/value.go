@@ -54,9 +54,13 @@ const (
 
 	// Channels each operator is subscribed to when the matching environment
 	// variable is unset.
+	//
+	// Kueue stays on stable-v1.4: RHBOK 1.5 ships upstream Kueue 0.19, which
+	// tekton-kueue 0.4.x does not support. Move this forward once tekton-kueue
+	// has a release built against 0.19.
 
 	DefaultPipelinesOperatorChannel   = "pipelines-1.24"
-	DefaultKueueOperatorChannel       = "stable-v1.5"
+	DefaultKueueOperatorChannel       = "stable-v1.4"
 	DefaultCertManagerOperatorChannel = "stable-v1"
 
 	// Namespaces each operator is subscribed in when the matching environment

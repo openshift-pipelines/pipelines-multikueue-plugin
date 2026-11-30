@@ -42,7 +42,7 @@ spec:
         # - name: PIPELINES_OPERATOR_CHANNEL
         #   value: pipelines-1.24
         # - name: KUEUE_OPERATOR_CHANNEL
-        #   value: stable-v1.5
+        #   value: stable-v1.4
         # - name: CERT_MANAGER_OPERATOR_CHANNEL
         #   value: stable-v1
         # - name: PIPELINES_OPERATOR_NAMESPACE
