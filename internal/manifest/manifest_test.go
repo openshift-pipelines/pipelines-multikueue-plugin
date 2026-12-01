@@ -100,6 +100,55 @@ func TestManifestFSMissingFile(t *testing.T) {
 // enable Kueue. The ClusterRole shipped to the managed cluster has to carry
 // that permission or the patch is rejected at runtime.
 func TestClusterRoleGrantsTektonConfigAccess(t *testing.T) {
+	var found bool
+	for _, rule := range clusterRoleRules(t) {
+		if !slices.Contains(rule.APIGroups, "operator.tekton.dev") ||
+			!slices.Contains(rule.Resources, "tektonconfigs") {
+			continue
+		}
+		found = true
+		for _, verb := range []string{"get", "patch"} {
+			if !slices.Contains(rule.Verbs, verb) {
+				t.Errorf("tektonconfigs rule verbs = %v, missing %q", rule.Verbs, verb)
+			}
+		}
+	}
+	if !found {
+		t.Error("cluster-role.yaml has no rule for operator.tekton.dev/tektonconfigs")
+	}
+}
+
+// The syncer service runs on the spoke under the addon's ServiceAccount and
+// creates Secrets there. The ClusterRole shipped to the managed cluster has to
+// carry that permission or the create is rejected at runtime.
+func TestClusterRoleGrantsSecretAccess(t *testing.T) {
+	var found bool
+	for _, rule := range clusterRoleRules(t) {
+		if !slices.Contains(rule.APIGroups, "") ||
+			!slices.Contains(rule.Resources, "secrets") {
+			continue
+		}
+		found = true
+		for _, verb := range []string{"get", "create", "update"} {
+			if !slices.Contains(rule.Verbs, verb) {
+				t.Errorf("secrets rule verbs = %v, missing %q", rule.Verbs, verb)
+			}
+		}
+	}
+	if !found {
+		t.Error("cluster-role.yaml has no rule for core/secrets")
+	}
+}
+
+// clusterRoleRules parses the spoke ClusterRole's policy rules out of the
+// embedded manifest.
+func clusterRoleRules(t *testing.T) []struct {
+	APIGroups []string `json:"apiGroups"`
+	Resources []string `json:"resources"`
+	Verbs     []string `json:"verbs"`
+} {
+	t.Helper()
+
 	data, err := ManifestFS.ReadFile("manifests/cluster-role.yaml")
 	if err != nil {
 		t.Fatalf("ReadFile error = %v", err)
@@ -116,20 +165,5 @@ func TestClusterRoleGrantsTektonConfigAccess(t *testing.T) {
 		t.Fatalf("cluster-role.yaml is not valid YAML: %v", err)
 	}
 
-	var found bool
-	for _, rule := range role.Rules {
-		if !slices.Contains(rule.APIGroups, "operator.tekton.dev") ||
-			!slices.Contains(rule.Resources, "tektonconfigs") {
-			continue
-		}
-		found = true
-		for _, verb := range []string{"get", "patch"} {
-			if !slices.Contains(rule.Verbs, verb) {
-				t.Errorf("tektonconfigs rule verbs = %v, missing %q", rule.Verbs, verb)
-			}
-		}
-	}
-	if !found {
-		t.Error("cluster-role.yaml has no rule for operator.tekton.dev/tektonconfigs")
-	}
+	return role.Rules
 }
