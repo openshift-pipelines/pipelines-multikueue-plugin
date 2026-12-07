@@ -193,7 +193,7 @@ Operator catalogs, channels and namespaces are read from the controller's enviro
 | Setting | Environment variable | Default |
 | --- | --- | --- |
 | OpenShift Pipelines catalog | `PIPELINES_OPERATOR_CATALOG` | `redhat-operators` |
-| OpenShift Pipelines channel | `PIPELINES_OPERATOR_CHANNEL` | `pipelines-1.24` |
+| OpenShift Pipelines channel | `PIPELINES_OPERATOR_CHANNEL` | `pipelines-1.25` |
 | Kueue Operator channel | `KUEUE_OPERATOR_CHANNEL` | `stable-v1.5` |
 | cert-manager Operator channel | `CERT_MANAGER_OPERATOR_CHANNEL` | `stable-v1` |
 | OpenShift Pipelines namespace | `PIPELINES_OPERATOR_NAMESPACE` | `openshift-operators` |

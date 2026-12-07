@@ -54,8 +54,13 @@ const (
 
 	// Channels each operator is subscribed to when the matching environment
 	// variable is unset.
+	//
+	// pipelines-1.25 is a floor, not just a current version: the plugin is only
+	// supported from that channel onwards, so pointing
+	// PIPELINES_OPERATOR_CHANNEL at an earlier one is not a configuration the
+	// addon is expected to work in.
 
-	DefaultPipelinesOperatorChannel   = "pipelines-1.24"
+	DefaultPipelinesOperatorChannel   = "pipelines-1.25"
 	DefaultKueueOperatorChannel       = "stable-v1.5"
 	DefaultCertManagerOperatorChannel = "stable-v1"
 
