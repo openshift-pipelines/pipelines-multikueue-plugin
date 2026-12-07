@@ -11,7 +11,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	clusterv1 "open-cluster-management.io/api/cluster/v1"
 	workv1 "open-cluster-management.io/api/work/v1"
@@ -62,14 +61,9 @@ func newSecret(namespace, name string, data map[string][]byte) *corev1.Secret {
 	}
 }
 
-// tektonConfigGVK mirrors the GVK enableKueueInTektonConfig patches. The
-// reconcilers talk to the TektonConfig as an unstructured object, so the
-// Tekton operator types are deliberately absent from the test scheme.
-var tektonConfigGVK = schema.GroupVersionKind{
-	Group:   "operator.tekton.dev",
-	Version: "v1alpha1",
-	Kind:    "TektonConfig",
-}
+// The reconcilers talk to the TektonConfig as an unstructured object, so the
+// Tekton operator types are deliberately absent from the test scheme; the
+// tests address it through the production tektonConfigGVK.
 
 // newTektonConfig returns an unstructured TektonConfig whose spec.kueue holds
 // the given fields. A nil map means the field is absent, which is how a

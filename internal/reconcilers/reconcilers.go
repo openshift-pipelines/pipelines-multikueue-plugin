@@ -24,8 +24,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-// +kubebuilder:rbac:groups="cluster.open-cluster-management.io",resources=managedclusters,verbs=get;list;watch
-// +kubebuilder:rbac:groups="authentication.open-cluster-management.io",resources=managedserviceaccounts,verbs=get;list;watch;create;update
+// +kubebuilder:rbac:groups="cluster.open-cluster-management.io",resources=managedclusters,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups="cluster.open-cluster-management.io",resources=managedclusters/finalizers,verbs=update
+// +kubebuilder:rbac:groups="authentication.open-cluster-management.io",resources=managedserviceaccounts,verbs=get;list;watch;create;update;delete
 
 type MultiKueueReconciler struct {
 	client.Client
@@ -103,17 +104,32 @@ func (r *MultiKueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	managedCluster := &clusterv1.ManagedCluster{}
 	if err := r.Get(ctx, req.NamespacedName, managedCluster); err != nil {
-		return ctrl.Result{}, err
+		// The teardown runs from the finalizer, while the object is still
+		// there. By the time it has gone there is nothing left to act on.
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	// If managed cluster is local cluster then   return
 
-	if label, ok := managedCluster.Labels["local-cluster"]; ok && label == "true" {
+	// If managed cluster is local cluster then   return
+	isLocalCluster := managedCluster.Labels["local-cluster"] == "true"
+
+	if !managedCluster.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.finalizeManagedCluster(ctx, managedCluster, isLocalCluster)
+	}
+
+	if isLocalCluster {
 		logger.Info("Skipping Local Cluster", "Namespace", req.Namespace, "Name", req.Name)
 		return ctrl.Result{}, nil
 	}
 
 	logger.Info("Reconciling MultiKueue Cluster", "Namespace", req.Namespace, "Name", req.Name)
 	clusterName := req.Name
+
+	// Register the finalizer before anything is created. A cluster deleted
+	// part-way through the bootstrap still has to be cleaned up, and a
+	// finalizer added afterwards would miss exactly that window.
+	if err := r.ensureFinalizer(ctx, managedCluster); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	err := r.ensureMSA(ctx, clusterName)
 	if err != nil {
@@ -152,6 +168,55 @@ func (r *MultiKueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	//return ctrl.Result{}, nil
 
+}
+
+// ensureFinalizer adds the cleanup finalizer to cluster if it is not already
+// there.
+func (r *MultiKueueReconciler) ensureFinalizer(ctx context.Context, cluster *clusterv1.ManagedCluster) error {
+	if controllerutil.ContainsFinalizer(cluster, multiKueueFinalizer) {
+		return nil
+	}
+
+	log.FromContext(ctx).Info("Adding cleanup finalizer", "Name", cluster.Name)
+
+	patch := client.MergeFrom(cluster.DeepCopy())
+	controllerutil.AddFinalizer(cluster, multiKueueFinalizer)
+	return r.Patch(ctx, cluster, patch)
+}
+
+// finalizeManagedCluster runs the teardown for a ManagedCluster that is being
+// deleted and then releases the finalizer so the object can go.
+//
+// The finalizer is only released once cleanup has returned without error. A
+// failure leaves it in place and the error is returned, so the controller
+// retries with backoff rather than dropping the remaining resources on the
+// floor. Note that an unreachable spoke is not such a failure — see
+// cleanupManagedCluster.
+func (r *MultiKueueReconciler) finalizeManagedCluster(
+	ctx context.Context,
+	cluster *clusterv1.ManagedCluster,
+	isLocalCluster bool,
+) error {
+	logger := log.FromContext(ctx)
+
+	if !controllerutil.ContainsFinalizer(cluster, multiKueueFinalizer) {
+		return nil
+	}
+
+	// A local cluster is skipped on the way in and never bootstrapped, so it
+	// has nothing to tear down. Should one somehow carry the finalizer, it is
+	// released without touching the cluster.
+	if isLocalCluster {
+		logger.Info("Skipping cleanup for Local Cluster", "Name", cluster.Name)
+	} else if err := r.cleanupManagedCluster(ctx, cluster); err != nil {
+		return err
+	}
+
+	logger.Info("Removing cleanup finalizer", "Name", cluster.Name)
+
+	patch := client.MergeFrom(cluster.DeepCopy())
+	controllerutil.RemoveFinalizer(cluster, multiKueueFinalizer)
+	return r.Patch(ctx, cluster, patch)
 }
 
 func (r *MultiKueueReconciler) ensureMSA(ctx context.Context, clusterName string) error {

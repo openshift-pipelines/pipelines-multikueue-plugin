@@ -199,13 +199,19 @@ func TestReconcileLocalClusterLabelFalse(t *testing.T) {
 	}
 }
 
+// A ManagedCluster that is already gone has had its teardown run from the
+// finalizer, so there is nothing left to do and nothing to retry. Returning an
+// error here would requeue the key forever.
 func TestReconcileMissingCluster(t *testing.T) {
 	ctx := context.Background()
 	r := &MultiKueueReconciler{Client: newFakeClient(t)}
 
-	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "ghost"}})
-	if err == nil {
-		t.Fatal("Reconcile() returned nil, want an error for a missing ManagedCluster")
+	res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "ghost"}})
+	if err != nil {
+		t.Fatalf("Reconcile() error = %v, want nil for an already-deleted ManagedCluster", err)
+	}
+	if !res.IsZero() {
+		t.Errorf("Reconcile() result = %+v, want no requeue", res)
 	}
 }
 

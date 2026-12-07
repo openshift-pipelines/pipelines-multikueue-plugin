@@ -280,6 +280,10 @@ func TestEnsureKueueCreates(t *testing.T) {
 	if kueue.Spec.ManagementState != "Unmanaged" {
 		t.Errorf("management state = %q, want %q", kueue.Spec.ManagementState, "Unmanaged")
 	}
+	// A Kueue the addon created is the addon's to remove again.
+	if !isAddonOwned(kueue) {
+		t.Errorf("labels = %v, want the addon ownership label", kueue.Labels)
+	}
 }
 
 func TestEnsureKueuePatchesExisting(t *testing.T) {
@@ -320,6 +324,9 @@ func TestEnsureKueuePatchesExisting(t *testing.T) {
 	assert.Equal(t, kueue.Spec.Config.MultiKueue.ExternalFrameworks[0], dummyMultiKueueFramework)
 	assert.Equal(t, kueue.Spec.Config.MultiKueue.ExternalFrameworks[1], tektonFramework)
 
+	// A Kueue the cluster already had is adopted, not owned. Stamping it here
+	// would make the teardown delete something the addon did not create.
+	assert.False(t, isAddonOwned(kueue), "an adopted Kueue must not be marked as addon-owned")
 }
 
 func TestEnsureKueueIsIdempotent(t *testing.T) {
