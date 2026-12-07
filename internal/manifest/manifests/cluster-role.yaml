@@ -6,7 +6,6 @@ rules:
   - apiGroups: [""]
     resources:
       - namespaces
-      - secrets
     verbs:
       - get
       - list
@@ -14,7 +13,12 @@ rules:
       - create
       - update
       - patch
-
+  - apiGroups: [""]
+    resources:
+      - secrets
+    verbs:
+      - create
+      - get
   - apiGroups:
       - operators.coreos.com
     resources:
