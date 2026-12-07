@@ -40,7 +40,7 @@ spec:
         # controller reads them on every reconcile.
         env: []
         # - name: PIPELINES_OPERATOR_CHANNEL
-        #   value: pipelines-1.24
+        #   value: pipelines-1.25
         # - name: KUEUE_OPERATOR_CHANNEL
         #   value: stable-v1.5
         # - name: CERT_MANAGER_OPERATOR_CHANNEL
