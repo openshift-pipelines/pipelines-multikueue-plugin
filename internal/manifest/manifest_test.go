@@ -129,7 +129,7 @@ func TestClusterRoleGrantsSecretAccess(t *testing.T) {
 			continue
 		}
 		found = true
-		for _, verb := range []string{"get", "create", "update"} {
+		for _, verb := range []string{"get", "create"} {
 			if !slices.Contains(rule.Verbs, verb) {
 				t.Errorf("secrets rule verbs = %v, missing %q", rule.Verbs, verb)
 			}
@@ -137,6 +137,33 @@ func TestClusterRoleGrantsSecretAccess(t *testing.T) {
 	}
 	if !found {
 		t.Error("cluster-role.yaml has no rule for core/secrets")
+	}
+}
+
+// The grant on Secrets is deliberately narrow. This ClusterRole is bound
+// cluster-wide on the spoke, so list and watch would let anything holding the
+// addon's token enumerate every credential on that cluster, and update would
+// let it rewrite them. The syncer only needs to create its own Secrets and
+// read them back.
+//
+// Keeping Secrets in a rule of their own is what makes that possible: the
+// namespaces rule alongside it is much broader, and merging the two would
+// silently hand all of those verbs to Secrets as well. This test fails if that
+// happens.
+func TestClusterRoleDoesNotGrantBroadSecretAccess(t *testing.T) {
+	forbidden := []string{"list", "watch", "update", "patch", "delete", "deletecollection", "*"}
+
+	for _, rule := range clusterRoleRules(t) {
+		if !slices.Contains(rule.APIGroups, "") ||
+			!slices.Contains(rule.Resources, "secrets") {
+			continue
+		}
+		for _, verb := range forbidden {
+			if slices.Contains(rule.Verbs, verb) {
+				t.Errorf("secrets rule verbs = %v, must not include %q on a cluster-wide binding",
+					rule.Verbs, verb)
+			}
+		}
 	}
 }
 
