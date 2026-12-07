@@ -11,6 +11,7 @@ rules:
   - secrets
   verbs:
   - create
+  - delete
   - get
   - list
   - update
@@ -21,6 +22,7 @@ rules:
   - managedserviceaccounts
   verbs:
   - create
+  - delete
   - get
   - list
   - update
@@ -32,13 +34,22 @@ rules:
   verbs:
   - get
   - list
+  - patch
+  - update
   - watch
+- apiGroups:
+  - cluster.open-cluster-management.io
+  resources:
+  - managedclusters/finalizers
+  verbs:
+  - update
 - apiGroups:
   - kueue.openshift.io
   resources:
   - kueues
   verbs:
   - create
+  - delete
   - get
   - list
   - patch
@@ -48,10 +59,21 @@ rules:
   - kueue.x-k8s.io
   resources:
   - admissionchecks
-  - clusterqueues
-  - localqueues
   - multikueueclusters
   - multikueueconfigs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - kueue.x-k8s.io
+  resources:
+  - clusterqueues
+  - localqueues
   - resourceflavors
   verbs:
   - create
@@ -63,10 +85,20 @@ rules:
 - apiGroups:
   - operators.coreos.com
   resources:
+  - clusterserviceversions
+  verbs:
+  - delete
+  - get
+  - list
+  - watch
+- apiGroups:
+  - operators.coreos.com
+  resources:
   - operatorgroups
   - subscriptions
   verbs:
   - create
+  - delete
   - get
   - list
   - patch
@@ -78,6 +110,7 @@ rules:
   - manifestworks
   verbs:
   - create
+  - delete
   - get
   - list
   - patch

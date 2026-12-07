@@ -123,8 +123,9 @@ func allOperators(role string) []operator {
 	return operators
 }
 
-// +kubebuilder:rbac:groups="",resources=namespaces;secrets,verbs=get;list;watch;create;update
-// +kubebuilder:rbac:groups="operators.coreos.com",resources=subscriptions;operatorgroups,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="",resources=namespaces;secrets,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups="operators.coreos.com",resources=subscriptions;operatorgroups,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="operators.coreos.com",resources=clusterserviceversions,verbs=get;list;watch;delete
 
 func (r *ClusterBootstrap) ensureOperators(ctx context.Context) error {
 	logger := log.FromContext(ctx)

@@ -61,6 +61,24 @@ For each managed cluster, it:
 
 The local cluster is skipped when its `ManagedCluster` has the label `local-cluster=true`.
 
+### When a managed cluster is removed
+
+Deleting a `ManagedCluster` undoes the above. The controller holds the object open with a finalizer, because everything needed to reach the spoke — its API server URL and the `ManagedServiceAccount` token — is only readable while that object still exists.
+
+The spoke is cleaned first, while the credentials and the RBAC that grant access to it are still in place:
+
+- the Kueue integration is switched back off in the spoke's `TektonConfig`;
+- the `Kueue` resource is deleted, if the addon created it; and
+- the operators the addon installed are uninstalled, along with the `ClusterServiceVersion` OLM left behind and any `OperatorGroup` and namespace the addon created for them.
+
+**Only resources the addon created are removed.** Ownership is decided per resource, by the `app.kubernetes.io/managed-by: pipelines-multikueue-plugin` label the addon stamps on what it creates — the same rule that governs [upgrades](#operator-upgrades). A `Kueue` or Subscription without it was already on the cluster when the addon arrived, so the addon only adopted it: it added the Tekton external framework to the existing `Kueue` rather than creating one, and ending that resource's lifecycle is not its call. Deleting an adopted `Kueue` or Kueue Operator would take Kueue down for every other workload on the spoke. Namespaces the cluster already had, such as `openshift-operators`, are never addon-owned and so are never deleted either.
+
+A cluster where Kueue was already installed but Pipelines came from the addon therefore loses only the Pipelines operator.
+
+The hub records go afterwards: the cluster is dropped from the `MultiKueueConfig` cluster list, and its `MultiKueueCluster`, kubeconfig Secret, bootstrap `ManifestWork` and `ManagedServiceAccount` are deleted. Deleting the `ManifestWork` is what garbage-collects the RBAC on the spoke, so it happens last.
+
+**Spoke cleanup is best-effort.** A `ManagedCluster` is usually deleted because the cluster was detached or destroyed, so an unreachable spoke is the normal case rather than an error: it is logged, hub cleanup still runs, and the finalizer is released. Blocking on it would leave the `ManagedCluster` stuck in `Terminating` until someone edited the finalizer out by hand. The trade-off is that a spoke which was unreachable at deletion time and later comes back keeps whatever the addon left on it.
+
 ## Prerequisites
 
 - An OpenShift cluster acting as an Open Cluster Management hub

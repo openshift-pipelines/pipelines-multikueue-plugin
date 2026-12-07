@@ -35,16 +35,29 @@ const (
 	PipelineResourceName      = "tekton.dev/pipelineruns"
 	ClusterRoleSpoke          = "Spoke"
 	TektonConfigName          = "config"
+
+	// KueueResourceName is the name of the singleton Kueue resource the Kueue
+	// Operator reconciles on every cluster.
+	KueueResourceName = "cluster"
 )
 
-// +kubebuilder:rbac:groups="kueue.openshift.io",resources=kueues,verbs=get;list;create;patch;update;watch
-// +kubebuilder:rbac:groups="kueue.x-k8s.io",resources=multikueueclusters;multikueueconfigs;admissionchecks,verbs=get;list;create;patch;update;watch
+// tektonConfigGVK identifies the singleton TektonConfig the addon patches to
+// turn the Kueue integration on and off. The Tekton operator's Go types are
+// not vendored, so it is addressed as an unstructured object.
+var tektonConfigGVK = schema.GroupVersionKind{
+	Group:   "operator.tekton.dev",
+	Version: "v1alpha1",
+	Kind:    "TektonConfig",
+}
+
+// +kubebuilder:rbac:groups="kueue.openshift.io",resources=kueues,verbs=get;list;create;patch;update;watch;delete
+// +kubebuilder:rbac:groups="kueue.x-k8s.io",resources=multikueueclusters;multikueueconfigs;admissionchecks,verbs=get;list;create;patch;update;watch;delete
 // +kubebuilder:rbac:groups="kueue.x-k8s.io",resources=resourceflavors;clusterqueues;localqueues,verbs=get;list;create;patch;update;watch
 
 func (r *ClusterBootstrap) ensureKueue(ctx context.Context) error {
 	utilruntime.Must(kueuev1.AddToScheme(r.Scheme()))
 	utilruntime.Must(kueuev1beta2.AddToScheme(r.Scheme()))
-	kueueName := "cluster"
+	kueueName := KueueResourceName
 
 	// Declare and initialize the variable using Kueue's native structs
 	tektonFramework := kueuev1.ExternalFramework{
@@ -61,6 +74,9 @@ func (r *ClusterBootstrap) ensureKueue(ctx context.Context) error {
 	// 1. Try to get the Kueue
 	err := r.Get(ctx, key, kueue)
 	if err == nil {
+		// A Kueue the cluster already had is adopted, not owned: the Tekton
+		// framework is added to it, but it is deliberately left unstamped so
+		// the teardown knows not to delete it.
 		klog.V(4).Infof("Kueue %s already exists.", kueueName)
 		patch := client.MergeFrom(kueue.DeepCopy())
 		//If KueueCR  Allready Exists then Patch.
@@ -96,6 +112,11 @@ func (r *ClusterBootstrap) ensureKueue(ctx context.Context) error {
 			},
 		},
 	}
+	// Stamp ownership so the teardown knows this Kueue is the addon's to
+	// remove, as is done for the Subscriptions, OperatorGroups and Namespaces
+	// the addon creates.
+	setAddonOwnership(kueue)
+
 	if err := r.Create(ctx, kueue); err != nil {
 		return err
 	}
@@ -107,11 +128,6 @@ func (r *ClusterBootstrap) enableKueueInTektonConfig(ctx context.Context) error 
 	logger := log.FromContext(ctx).WithName("enableKueueInTektonConfig")
 
 	logger.Info("Enabling Kueue on Spoke")
-	gvk := schema.GroupVersionKind{
-		Group:   "operator.tekton.dev",
-		Version: "v1alpha1",
-		Kind:    "TektonConfig",
-	}
 	// JSON Merge Patch payload
 	patchData := []byte(`{
         "spec": {
@@ -122,7 +138,25 @@ func (r *ClusterBootstrap) enableKueueInTektonConfig(ctx context.Context) error 
             }
         }
     }`)
-	return r.patchUnstructuredObject(ctx, gvk, TektonConfigName, patchData)
+	return r.patchUnstructuredObject(ctx, tektonConfigGVK, TektonConfigName, patchData)
+}
+
+// disableKueueInTektonConfig reverses enableKueueInTektonConfig. Only the
+// disabled flag is flipped back: the multi-cluster fields it also writes are
+// already at the values a cluster that never joined would carry, so restoring
+// them would be a no-op.
+func (r *ClusterBootstrap) disableKueueInTektonConfig(ctx context.Context) error {
+	logger := log.FromContext(ctx).WithName("disableKueueInTektonConfig")
+
+	logger.Info("Disabling Kueue on Spoke")
+	patchData := []byte(`{
+        "spec": {
+            "kueue": {
+                "disabled": true
+            }
+        }
+    }`)
+	return r.patchUnstructuredObject(ctx, tektonConfigGVK, TektonConfigName, patchData)
 }
 
 func (r *ClusterBootstrap) patchUnstructuredObject(ctx context.Context, gvk schema.GroupVersionKind, name string, patchData []byte) error {
