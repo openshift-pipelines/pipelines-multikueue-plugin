@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"time"
 
+	kueuev1 "github.com/openshift/kueue-operator/pkg/apis/kueueoperator/v1"
+	operatorsv1 "github.com/operator-framework/api/pkg/operators/v1"
+	olm "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -22,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 )
 
 // The only writes the addon makes to a ManagedCluster are the two finalizer
@@ -42,11 +46,28 @@ const (
 	msaName = "pipelines-multikueue"
 )
 
+// SetupWithManager registers every API the addon touches, on the hub and on a
+// managed cluster alike, and wires up the controller.
+//
+// All of it happens here, before the manager starts. A runtime.Scheme is only
+// safe for concurrent use once registration has finished, and the clients
+// built for the spokes share the manager's scheme, so registering a type from
+// inside a reconcile would write that map while the cache's goroutines read
+// it.
 func (r *MultiKueueReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	utilruntime.Must(clusterv1.Install(mgr.GetScheme())) // Register for OCM
-	utilruntime.Must(workv1.Install(mgr.GetScheme()))
-	utilruntime.Must(cpv1alpha1.AddToScheme(mgr.GetScheme())) // Register for ClusterProfile
-	utilruntime.Must(msav1beta1.AddToScheme(mgr.GetScheme())) // Register for ManagedServiceAccount
+	scheme := mgr.GetScheme()
+
+	utilruntime.Must(clusterv1.Install(scheme)) // Register for OCM
+	utilruntime.Must(workv1.Install(scheme))
+	utilruntime.Must(cpv1alpha1.AddToScheme(scheme)) // Register for ClusterProfile
+	utilruntime.Must(msav1beta1.AddToScheme(scheme)) // Register for ManagedServiceAccount
+
+	// Reached only through a spoke client, but the scheme behind those is this
+	// one.
+	utilruntime.Must(olm.AddToScheme(scheme))         // Subscriptions and CSVs
+	utilruntime.Must(operatorsv1.AddToScheme(scheme)) // OperatorGroups
+	utilruntime.Must(kueuev1.AddToScheme(scheme))     // The Kueue operator's CR
+	utilruntime.Must(kueuev1beta2.AddToScheme(scheme))
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&clusterv1.ManagedCluster{}).

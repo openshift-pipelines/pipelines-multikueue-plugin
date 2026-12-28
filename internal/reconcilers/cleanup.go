@@ -14,7 +14,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clusterv1 "open-cluster-management.io/api/cluster/v1"
 	workv1 "open-cluster-management.io/api/work/v1"
 	msav1beta1 "open-cluster-management.io/managed-serviceaccount/apis/authentication/v1beta1"
@@ -108,10 +107,6 @@ func (r *MultiKueueReconciler) cleanupSpoke(ctx context.Context, cluster *cluste
 // into the returned error. One resource that is already gone, or that a partial
 // bootstrap never created, should not keep the rest in place.
 func (b *ClusterBootstrap) teardown(ctx context.Context) error {
-	utilruntime.Must(olm.AddToScheme(b.Scheme()))
-	utilruntime.Must(operatorsv1.AddToScheme(b.Scheme()))
-	utilruntime.Must(kueuev1.AddToScheme(b.Scheme()))
-
 	logger := log.FromContext(ctx).WithName("teardown")
 	logger.Info("Removing addon resources from cluster", "Cluster Role", b.ClusterRole)
 

@@ -15,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/klog/v2"
@@ -55,8 +54,6 @@ var tektonConfigGVK = schema.GroupVersionKind{
 // +kubebuilder:rbac:groups="kueue.x-k8s.io",resources=resourceflavors;clusterqueues;localqueues,verbs=get;list;create;patch;update;watch
 
 func (r *ClusterBootstrap) ensureKueue(ctx context.Context) error {
-	utilruntime.Must(kueuev1.AddToScheme(r.Scheme()))
-	utilruntime.Must(kueuev1beta2.AddToScheme(r.Scheme()))
 	kueueName := KueueResourceName
 
 	// Declare and initialize the variable using Kueue's native structs
