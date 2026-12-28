@@ -141,10 +141,10 @@ func TestRemoveFromMultiKueueConfig(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			cfg := &kueuev1beta2.MultiKueueConfig{
+			cfg := addonOwned(&kueuev1beta2.MultiKueueConfig{
 				ObjectMeta: metav1.ObjectMeta{Name: MultiKueueConfigName},
 				Spec:       kueuev1beta2.MultiKueueConfigSpec{Clusters: tc.start},
-			}
+			})
 			c := newFakeClient(t, cfg)
 			r := &MultiKueueReconciler{Client: c}
 
@@ -193,21 +193,21 @@ func TestCleanupHubRemovesEveryClusterScopedRecord(t *testing.T) {
 	kueueNS := common.GetKueueOperatorNamespace()
 
 	objs := []client.Object{
-		&kueuev1beta2.MultiKueueConfig{
+		addonOwned(&kueuev1beta2.MultiKueueConfig{
 			ObjectMeta: metav1.ObjectMeta{Name: MultiKueueConfigName},
 			Spec:       kueuev1beta2.MultiKueueConfigSpec{Clusters: []string{"cluster1", "cluster2"}},
-		},
-		&kueuev1beta2.MultiKueueCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster1"}},
-		newSecret(kueueNS, "cluster1", map[string][]byte{"kubeconfig": []byte("x")}),
-		&workv1.ManifestWork{
+		}),
+		addonOwned(&kueuev1beta2.MultiKueueCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster1"}}),
+		addonOwned(newSecret(kueueNS, "cluster1", map[string][]byte{"kubeconfig": []byte("x")})),
+		addonOwned(&workv1.ManifestWork{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "cluster1", Name: manifestWorkName},
-		},
-		&msav1beta1.ManagedServiceAccount{
+		}),
+		addonOwned(&msav1beta1.ManagedServiceAccount{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "cluster1", Name: msaName},
-		},
+		}),
 		// A second cluster's records must survive.
-		&kueuev1beta2.MultiKueueCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster2"}},
-		newSecret(kueueNS, "cluster2", map[string][]byte{"kubeconfig": []byte("y")}),
+		addonOwned(&kueuev1beta2.MultiKueueCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster2"}}),
+		addonOwned(newSecret(kueueNS, "cluster2", map[string][]byte{"kubeconfig": []byte("y")})),
 	}
 
 	c := newFakeClient(t, objs...)
@@ -251,9 +251,9 @@ func TestCleanupHubRemovesEveryClusterScopedRecord(t *testing.T) {
 // ones must not stop the rest from being removed.
 func TestCleanupHubTolaratesPartialState(t *testing.T) {
 	ctx := context.Background()
-	c := newFakeClient(t, &kueuev1beta2.MultiKueueCluster{
+	c := newFakeClient(t, addonOwned(&kueuev1beta2.MultiKueueCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "cluster1"},
-	})
+	}))
 	r := &MultiKueueReconciler{Client: c}
 
 	if err := r.cleanupHub(ctx, "cluster1"); err != nil {
@@ -308,12 +308,12 @@ func TestFinalizeCleansTheHubAndReleases(t *testing.T) {
 
 	c := newFakeClient(t,
 		cluster,
-		&kueuev1beta2.MultiKueueCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster1"}},
-		&kueuev1beta2.MultiKueueConfig{
+		addonOwned(&kueuev1beta2.MultiKueueCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster1"}}),
+		addonOwned(&kueuev1beta2.MultiKueueConfig{
 			ObjectMeta: metav1.ObjectMeta{Name: MultiKueueConfigName},
 			Spec:       kueuev1beta2.MultiKueueConfigSpec{Clusters: []string{"cluster1"}},
-		},
-		newSecret(kueueNS, "cluster1", map[string][]byte{"kubeconfig": []byte("x")}),
+		}),
+		addonOwned(newSecret(kueueNS, "cluster1", map[string][]byte{"kubeconfig": []byte("x")})),
 	)
 	r := &MultiKueueReconciler{Client: c}
 
@@ -481,7 +481,7 @@ func TestReconcileFinalizesDeletingCluster(t *testing.T) {
 
 	c := newFakeClient(t,
 		cluster,
-		&kueuev1beta2.MultiKueueCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster1"}},
+		addonOwned(&kueuev1beta2.MultiKueueCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster1"}}),
 	)
 	r := &MultiKueueReconciler{Client: c}
 
@@ -509,10 +509,10 @@ func TestReconcileFinalizesDeletingCluster(t *testing.T) {
 func TestRemoveFromMultiKueueConfigWillNotDeleteANewerConfig(t *testing.T) {
 	ctx := context.Background()
 
-	cfg := &kueuev1beta2.MultiKueueConfig{
+	cfg := addonOwned(&kueuev1beta2.MultiKueueConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: MultiKueueConfigName},
 		Spec:       kueuev1beta2.MultiKueueConfigSpec{Clusters: []string{"cluster1"}},
-	}
+	})
 	c := newFakeClient(t, cfg)
 	r := &MultiKueueReconciler{Client: c}
 
@@ -558,4 +558,140 @@ func (s staleReader) Get(ctx context.Context, key client.ObjectKey, out client.O
 		return nil
 	}
 	return s.Client.Get(ctx, key, out, opts...)
+}
+
+// Every hub record is addressed by a name derived from the cluster, not by
+// anything that proves the addon created it, and those names are ones a hub
+// can already be using — ensureMSA adopts a ManagedServiceAccount that is
+// already called pipelines-multikueue rather than creating its own. Detaching
+// a cluster must not delete what the addon never made.
+func TestCleanupHubLeavesRecordsItDidNotCreate(t *testing.T) {
+	ctx := context.Background()
+	kueueNS := common.GetKueueOperatorNamespace()
+
+	// None of these carry the ownership label: they were on the hub first.
+	objs := []client.Object{
+		&kueuev1beta2.MultiKueueCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster1"}},
+		newSecret(kueueNS, "cluster1", map[string][]byte{"kubeconfig": []byte("x")}),
+		&workv1.ManifestWork{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "cluster1", Name: manifestWorkName},
+		},
+		&msav1beta1.ManagedServiceAccount{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "cluster1", Name: msaName},
+		},
+	}
+
+	c := newFakeClient(t, objs...)
+	r := &MultiKueueReconciler{Client: c}
+
+	if err := r.cleanupHub(ctx, "cluster1"); err != nil {
+		t.Fatalf("cleanupHub() error = %v", err)
+	}
+
+	for _, obj := range objs {
+		key := client.ObjectKeyFromObject(obj)
+		if gone(t, c, obj.DeepCopyObject().(client.Object), key) {
+			t.Errorf("%T %s was deleted, want a resource the addon did not create left alone",
+				obj, key)
+		}
+	}
+}
+
+// A MultiKueueConfig the hub already had is shared with whoever made it. Its
+// last cluster leaving is not licence to delete it — spec.clusters cannot be
+// emptied either, so the entry stays and an administrator can remove it.
+func TestRemoveFromMultiKueueConfigKeepsAConfigItDidNotCreate(t *testing.T) {
+	ctx := context.Background()
+
+	c := newFakeClient(t, &kueuev1beta2.MultiKueueConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: MultiKueueConfigName},
+		Spec:       kueuev1beta2.MultiKueueConfigSpec{Clusters: []string{"cluster1"}},
+	})
+	r := &MultiKueueReconciler{Client: c}
+
+	if err := r.removeFromMultiKueueConfig(ctx, "cluster1"); err != nil {
+		t.Fatalf("removeFromMultiKueueConfig() error = %v", err)
+	}
+
+	got := &kueuev1beta2.MultiKueueConfig{}
+	if err := c.Get(ctx, types.NamespacedName{Name: MultiKueueConfigName}, got); err != nil {
+		t.Fatalf("MultiKueueConfig was deleted, want one the addon did not create left alone: %v", err)
+	}
+}
+
+// What the bootstrap creates has to be stamped, or the cleanup above will
+// skip all of it. Adoption is the other half: a record that was already there
+// keeps whatever labels it had.
+func TestBootstrapStampsWhatItCreates(t *testing.T) {
+	ctx := context.Background()
+	kueueNS := common.GetKueueOperatorNamespace()
+
+	cluster := newManagedCluster("cluster1", "https://api.cluster1.example.com:6443")
+	msaSecret := newSecret("cluster1", "token", map[string][]byte{
+		"token":  []byte("tok"),
+		"ca.crt": []byte("ca"),
+	})
+
+	c := newFakeClient(t, cluster)
+	r := &MultiKueueReconciler{Client: c}
+
+	if err := r.ensureMSA(ctx, "cluster1"); err != nil {
+		t.Fatalf("ensureMSA() error = %v", err)
+	}
+	if _, err := r.ensureKubeConfigSecret(ctx, cluster, msaSecret); err != nil {
+		t.Fatalf("ensureKubeConfigSecret() error = %v", err)
+	}
+	if err := r.ensureBootstrapManifestWork(ctx, "cluster1"); err != nil {
+		t.Fatalf("ensureBootstrapManifestWork() error = %v", err)
+	}
+	if err := r.ensureMultiKueueCluster(ctx, "cluster1", &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: kueueNS, Name: "cluster1"},
+	}); err != nil {
+		t.Fatalf("ensureMultiKueueCluster() error = %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		obj  client.Object
+		key  types.NamespacedName
+	}{
+		{"ManagedServiceAccount", &msav1beta1.ManagedServiceAccount{}, types.NamespacedName{Namespace: "cluster1", Name: msaName}},
+		{"kubeconfig Secret", &corev1.Secret{}, types.NamespacedName{Namespace: kueueNS, Name: "cluster1"}},
+		{"ManifestWork", &workv1.ManifestWork{}, types.NamespacedName{Namespace: "cluster1", Name: manifestWorkName}},
+		{"MultiKueueCluster", &kueuev1beta2.MultiKueueCluster{}, types.NamespacedName{Name: "cluster1"}},
+		{"MultiKueueConfig", &kueuev1beta2.MultiKueueConfig{}, types.NamespacedName{Name: MultiKueueConfigName}},
+	} {
+		if err := c.Get(ctx, tc.key, tc.obj); err != nil {
+			t.Errorf("%s was not created: %v", tc.name, err)
+			continue
+		}
+		if !isAddonOwned(tc.obj) {
+			t.Errorf("%s carries no ownership label, the cleanup will skip it", tc.name)
+		}
+	}
+}
+
+// An existing ManagedServiceAccount is adopted rather than created, so it must
+// not be claimed: ensureMSA leaves one that is already there untouched, and
+// the cleanup must then leave it alone too.
+func TestEnsureMSADoesNotClaimAnAdoptedAccount(t *testing.T) {
+	ctx := context.Background()
+
+	existing := &msav1beta1.ManagedServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "cluster1", Name: msaName},
+	}
+	c := newFakeClient(t, existing)
+	r := &MultiKueueReconciler{Client: c}
+
+	if err := r.ensureMSA(ctx, "cluster1"); err != nil {
+		t.Fatalf("ensureMSA() error = %v", err)
+	}
+
+	got := &msav1beta1.ManagedServiceAccount{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "cluster1", Name: msaName}, got); err != nil {
+		t.Fatalf("ManagedServiceAccount was not readable: %v", err)
+	}
+	if isAddonOwned(got) {
+		t.Error("an adopted ManagedServiceAccount was stamped as the addon's")
+	}
 }

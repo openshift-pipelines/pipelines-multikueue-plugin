@@ -328,6 +328,7 @@ func (r *MultiKueueReconciler) ensureMultiKueueCluster(ctx context.Context, clus
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, mkc, func() error {
+		stampOwnershipOnCreate(mkc)
 		mkc.Spec.ClusterSource = kueuev1beta2.ClusterSource{
 			KubeConfig: &kueuev1beta2.KubeConfig{
 				LocationType: kueuev1beta2.SecretLocationType,
@@ -347,6 +348,10 @@ func (r *MultiKueueReconciler) ensureMultiKueueCluster(ctx context.Context, clus
 	}
 
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, mkConfig, func() error {
+		// A MultiKueueConfig the hub already had is shared, not the addon's:
+		// clusters are added to it, but it is left unstamped so the cleanup
+		// never deletes it.
+		stampOwnershipOnCreate(mkConfig)
 		if !slices.Contains(mkConfig.Spec.Clusters, clusterName) {
 			mkConfig.Spec.Clusters = append(mkConfig.Spec.Clusters, clusterName)
 		}
@@ -404,6 +409,7 @@ func (r *MultiKueueReconciler) ensureKubeConfigSecret(
 	}
 
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, target, func() error {
+		stampOwnershipOnCreate(target)
 		target.Type = corev1.SecretTypeOpaque
 
 		if target.Data == nil {

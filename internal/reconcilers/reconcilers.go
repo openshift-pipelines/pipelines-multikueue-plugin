@@ -322,6 +322,7 @@ func (r *MultiKueueReconciler) ensureMSA(ctx context.Context, clusterName string
 		}
 
 		_, err = controllerutil.CreateOrUpdate(ctx, r.Client, msa, func() error {
+			stampOwnershipOnCreate(msa)
 			msa.Spec.TTLSecondsAfterCreation = ptr.To(int32(86400))
 			msa.Spec.Rotation = msav1beta1.ManagedServiceAccountRotation{
 				Validity: metav1.Duration{

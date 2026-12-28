@@ -8,6 +8,7 @@ import (
 
 	"github.com/openshift-pipelines/pipelines-multikueue-plugin/internal/common"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	workv1 "open-cluster-management.io/api/work/v1"
@@ -46,8 +47,6 @@ const multiKueueFinalizer = "multikueue.pipelines.openshift.io/cleanup"
 // Every step is attempted and the failures are joined, so one object that is
 // already gone does not leave the others behind.
 func (r *MultiKueueReconciler) cleanupHub(ctx context.Context, clusterName string) error {
-	logger := log.FromContext(ctx).WithName("cleanupHub")
-
 	var errs []error
 
 	// Drop the cluster from the MultiKueueConfig before removing the
@@ -57,7 +56,7 @@ func (r *MultiKueueReconciler) cleanupHub(ctx context.Context, clusterName strin
 		errs = append(errs, err)
 	}
 
-	owned := []client.Object{
+	records := []client.Object{
 		&kueuev1beta2.MultiKueueCluster{
 			ObjectMeta: metav1.ObjectMeta{Name: clusterName},
 		},
@@ -78,17 +77,57 @@ func (r *MultiKueueReconciler) cleanupHub(ctx context.Context, clusterName strin
 		},
 	}
 
-	for _, obj := range owned {
-		if err := client.IgnoreNotFound(r.Delete(ctx, obj)); err != nil {
-			errs = append(errs, fmt.Errorf("deleting %T %s/%s: %w",
-				obj, obj.GetNamespace(), obj.GetName(), err))
-			continue
+	for _, obj := range records {
+		if err := r.deleteIfAddonOwned(ctx, obj); err != nil {
+			errs = append(errs, err)
 		}
-		logger.Info("Deleted hub resource", "Type", fmt.Sprintf("%T", obj),
-			"Namespace", obj.GetNamespace(), "Name", obj.GetName())
 	}
 
 	return errors.Join(errs...)
+}
+
+// deleteIfAddonOwned deletes obj only when the addon created it.
+//
+// Each of these records is addressed by a name the addon derives from the
+// cluster, not by anything that proves the addon put it there, and the names
+// are ones a hub can plausibly already be using: ensureMSA adopts a
+// ManagedServiceAccount that is already called pipelines-multikueue rather
+// than creating its own, and a Secret named after the cluster can exist in
+// the Kueue namespace before the addon ever runs. Deleting by name alone
+// would let detaching one cluster remove resources that were never the
+// addon's, with nothing to put them back.
+//
+// So the object is read first and left alone unless it carries the ownership
+// label. The delete then names the exact object that was read, by UID, so a
+// resource deleted and recreated by someone else in between is not caught by
+// a decision made about its predecessor.
+func (r *MultiKueueReconciler) deleteIfAddonOwned(ctx context.Context, obj client.Object) error {
+	logger := log.FromContext(ctx).WithName("cleanupHub")
+
+	kind := fmt.Sprintf("%T", obj)
+	key := client.ObjectKeyFromObject(obj)
+
+	if err := r.Get(ctx, key, obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("reading %s %s: %w", kind, key, err)
+	}
+
+	if !isAddonOwned(obj) {
+		logger.Info("Hub resource was not created by the addon, leaving it in place",
+			"Type", kind, "Namespace", obj.GetNamespace(), "Name", obj.GetName())
+		return nil
+	}
+
+	uid := obj.GetUID()
+	if err := client.IgnoreNotFound(r.Delete(ctx, obj, client.Preconditions{UID: &uid})); err != nil {
+		return fmt.Errorf("deleting %s %s: %w", kind, key, err)
+	}
+
+	logger.Info("Deleted hub resource", "Type", kind,
+		"Namespace", obj.GetNamespace(), "Name", obj.GetName())
+	return nil
 }
 
 // removeFromMultiKueueConfig drops clusterName from the shared
@@ -114,6 +153,17 @@ func (r *MultiKueueReconciler) removeFromMultiKueueConfig(ctx context.Context, c
 
 	logger.Info("Removing cluster from the MultiKueueConfig",
 		"Name", clusterName, "MultiKueueConfig", MultiKueueConfigName)
+
+	if len(remaining) == 0 && !isAddonOwned(cfg) {
+		// A config the hub already had is shared with whoever made it. Emptying
+		// the list is not an option — spec.clusters is required and non-empty —
+		// so it is left naming the departing cluster, which is the lesser harm:
+		// a stale entry an administrator can remove, rather than a deleted
+		// object nothing can bring back.
+		logger.Info("MultiKueueConfig was not created by the addon, leaving it in place",
+			"MultiKueueConfig", MultiKueueConfigName)
+		return nil
+	}
 
 	if len(remaining) == 0 {
 		logger.Info("Deleting the MultiKueueConfig, its last cluster is going",

@@ -43,6 +43,7 @@ func (r *MultiKueueReconciler) ensureBootstrapManifestWork(ctx context.Context, 
 
 	log.Info("Creating bootstrap manifestwork")
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, mw, func() error {
+		stampOwnershipOnCreate(mw)
 		mw.Spec.Workload.Manifests = manifestList
 		return nil
 	})

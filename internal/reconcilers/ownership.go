@@ -33,3 +33,18 @@ func setAddonOwnership(obj metav1.Object) {
 func isAddonOwned(obj metav1.Object) bool {
 	return obj.GetLabels()[managedByLabel] == managedByValue
 }
+
+// stampOwnershipOnCreate marks obj as the addon's, but only when this pass is
+// the one creating it.
+//
+// It is written for the mutate function of controllerutil.CreateOrUpdate,
+// which runs on both paths: the object it is handed has been read from the
+// API server when one already existed, and carries a resourceVersion only
+// then. An object that was already there was adopted rather than created, and
+// claiming it would let a later cleanup delete something the addon never put
+// there.
+func stampOwnershipOnCreate(obj metav1.Object) {
+	if obj.GetResourceVersion() == "" {
+		setAddonOwnership(obj)
+	}
+}

@@ -54,6 +54,13 @@ func newFakeClient(t *testing.T, objs ...client.Object) client.Client {
 		Build()
 }
 
+// addonOwned stamps obj the way the addon stamps what it creates — a
+// Subscription it installed, a hub record the cleanup is allowed to delete.
+func addonOwned[T client.Object](obj T) T {
+	setAddonOwnership(obj)
+	return obj
+}
+
 func newSecret(namespace, name string, data map[string][]byte) *corev1.Secret {
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
