@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/openshift-pipelines/pipelines-multikueue-plugin/internal/common"
 	kueuev1 "github.com/openshift/kueue-operator/pkg/apis/kueueoperator/v1"
@@ -50,13 +51,33 @@ func (r *MultiKueueReconciler) cleanupManagedCluster(ctx context.Context, cluste
 
 	logger.Info("Cleaning up resources for deleted managed cluster", "Name", cluster.Name)
 
-	if err := r.cleanupSpoke(ctx, cluster); err != nil {
+	// The spoke phase runs under a deadline of its own. Each individual call
+	// is already capped by spokeRequestTimeout, but the teardown makes a dozen
+	// of them, so an unresponsive spoke could still hold the single reconcile
+	// worker for minutes on end and delay every other ManagedCluster. Once the
+	// deadline passes the remaining calls fail immediately, which is the
+	// outcome cleanupSpoke is already written to tolerate.
+	//
+	// Hub cleanup deliberately keeps the original context. It talks to the
+	// local API server, it is the part that must not be skipped, and a spoke
+	// that burned the whole budget must not take its deadline with it.
+	spokeCtx, cancel := context.WithTimeout(ctx, spokeCleanupTimeout)
+	defer cancel()
+
+	if err := r.cleanupSpoke(spokeCtx, cluster); err != nil {
 		logger.Error(err, "Spoke cleanup did not finish; continuing with hub cleanup",
 			"Name", cluster.Name)
 	}
 
 	return r.cleanupHub(ctx, cluster.Name)
 }
+
+// spokeCleanupTimeout caps the whole spoke teardown, however many calls it
+// takes. It is deliberately a small multiple of spokeRequestTimeout: long
+// enough for a slow but living cluster to work through the steps, short enough
+// that a dead one does not hold the reconcile worker while the finalizer it is
+// blocking keeps a ManagedCluster in Terminating.
+const spokeCleanupTimeout = 2 * time.Minute
 
 // cleanupSpoke removes the addon's footprint from the managed cluster itself.
 func (r *MultiKueueReconciler) cleanupSpoke(ctx context.Context, cluster *clusterv1.ManagedCluster) error {

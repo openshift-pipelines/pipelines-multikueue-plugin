@@ -18,6 +18,8 @@ import (
 	msav1beta1 "open-cluster-management.io/managed-serviceaccount/apis/authentication/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 )
@@ -462,6 +464,70 @@ func TestTeardownKeepsPreExistingNamespace(t *testing.T) {
 	}
 	if gone(t, c, &corev1.Namespace{}, types.NamespacedName{Name: pipelinesNS}) {
 		t.Errorf("namespace %s was deleted, want a pre-existing namespace left alone", pipelinesNS)
+	}
+}
+
+// A spoke that answers nothing must not hold a reconcile open, so every call
+// to it carries a deadline of its own.
+func TestSpokeRESTConfigIsBounded(t *testing.T) {
+	cluster := newManagedCluster("cluster1", "https://api.cluster1.example.com:6443")
+	secret := newSecret("cluster1", "token", map[string][]byte{
+		"token":  []byte("tok"),
+		"ca.crt": []byte("ca"),
+	})
+
+	cfg := spokeRESTConfig(cluster, secret)
+
+	if cfg.Timeout == 0 {
+		t.Error("Timeout = 0, want every spoke request bounded")
+	}
+	if cfg.Host != "https://api.cluster1.example.com:6443" {
+		t.Errorf("Host = %q, want the cluster's advertised URL", cfg.Host)
+	}
+	if cfg.BearerToken != "tok" {
+		t.Errorf("BearerToken = %q, want the managed service account token", cfg.BearerToken)
+	}
+}
+
+// The spoke phase runs under a deadline; hub cleanup must not inherit it. A
+// spoke that burns the whole budget would otherwise take the hub's records
+// down with it, and the finalizer would never be released.
+func TestHubCleanupDoesNotInheritTheSpokeDeadline(t *testing.T) {
+	ctx := context.Background()
+
+	cluster := newManagedCluster("cluster1", "https://api.cluster1.example.com:6443")
+	cluster.Finalizers = []string{multiKueueFinalizer}
+	cluster.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+
+	var deadlines []bool
+	c := fake.NewClientBuilder().
+		WithScheme(newTestScheme(t)).
+		WithObjects(cluster, &kueuev1beta2.MultiKueueCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: "cluster1"},
+		}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				_, ok := ctx.Deadline()
+				deadlines = append(deadlines, ok)
+				return c.Delete(ctx, obj, opts...)
+			},
+		}).
+		Build()
+	r := &MultiKueueReconciler{Client: c}
+
+	// No ManagedServiceAccount exists, so the spoke phase fails before it
+	// deletes anything: every Delete recorded here belongs to hub cleanup.
+	if err := r.cleanupManagedCluster(ctx, cluster); err != nil {
+		t.Fatalf("cleanupManagedCluster() error = %v", err)
+	}
+
+	if len(deadlines) == 0 {
+		t.Fatal("no hub resources were deleted, the test proves nothing")
+	}
+	for i, hasDeadline := range deadlines {
+		if hasDeadline {
+			t.Errorf("hub delete %d ran under a deadline, want the original context", i)
+		}
 	}
 }
 

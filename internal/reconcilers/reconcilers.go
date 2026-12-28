@@ -320,24 +320,6 @@ func (r *MultiKueueReconciler) ensureMSA(ctx context.Context, clusterName string
 	return err
 }
 
-func (r *MultiKueueReconciler) getManagedClusterClient(cluster *clusterv1.ManagedCluster, secret *corev1.Secret) (client.Client, error) {
-	serverURL := cluster.Spec.ManagedClusterClientConfigs[0].URL
-	token := secret.Data["token"]
-	ca := secret.Data["ca.crt"]
-	cfg := &rest.Config{
-		Host:        serverURL,
-		BearerToken: string(token),
-		TLSClientConfig: rest.TLSClientConfig{
-			CAData: ca,
-		},
-	}
-	spokeClient, err := client.New(cfg, client.Options{Scheme: r.Scheme()})
-	if err != nil {
-		return spokeClient, err
-	}
-	return spokeClient, nil
-}
-
 func (r *MultiKueueReconciler) getMSASecret(ctx context.Context, clusterName string) (*corev1.Secret, error) {
 	logger := log.FromContext(ctx)
 	logger.Info("Getting MSA Secret for cluster", "Name", clusterName)
@@ -385,20 +367,36 @@ func (r *MultiKueueReconciler) ensureBootstrapOperators(ctx context.Context, clu
 
 }
 
+// spokeRequestTimeout caps a single call to a managed cluster's API server.
+//
+// Without it, rest.Config leaves the HTTP client with no deadline of its own.
+// Dialling a host that is simply gone fails soon enough, but a spoke that
+// completes the TCP handshake and then never answers — a load balancer still
+// standing in front of a cluster that is not — holds the request open for as
+// long as the connection survives. The controller runs one reconcile at a
+// time, so that one call stalls every other ManagedCluster behind it.
+const spokeRequestTimeout = 30 * time.Second
+
 func (r *MultiKueueReconciler) newSpokeClient(cluster *clusterv1.ManagedCluster, secret *corev1.Secret) (client.Client, error) {
 	if len(cluster.Spec.ManagedClusterClientConfigs) == 0 {
 		return nil, fmt.Errorf("managed cluster %q has no client config", cluster.Name)
 	}
 
-	cfg := &rest.Config{
+	return client.New(spokeRESTConfig(cluster, secret), client.Options{
+		Scheme: r.Scheme(),
+	})
+}
+
+// spokeRESTConfig describes how to reach cluster with the credentials in
+// secret. The caller has already checked that the cluster advertises a client
+// config.
+func spokeRESTConfig(cluster *clusterv1.ManagedCluster, secret *corev1.Secret) *rest.Config {
+	return &rest.Config{
 		Host:        cluster.Spec.ManagedClusterClientConfigs[0].URL,
 		BearerToken: string(secret.Data["token"]),
 		TLSClientConfig: rest.TLSClientConfig{
 			CAData: secret.Data["ca.crt"],
 		},
+		Timeout: spokeRequestTimeout,
 	}
-
-	return client.New(cfg, client.Options{
-		Scheme: r.Scheme(),
-	})
 }
