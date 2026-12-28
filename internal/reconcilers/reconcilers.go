@@ -24,8 +24,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-// +kubebuilder:rbac:groups="cluster.open-cluster-management.io",resources=managedclusters,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups="cluster.open-cluster-management.io",resources=managedclusters/finalizers,verbs=update
+// The only writes the addon makes to a ManagedCluster are the two finalizer
+// edits, and both go through Patch, so patch is the verb that authorises them;
+// update would cover a PUT the controller never sends. Editing
+// metadata.finalizers needs no grant on the managedclusters/finalizers
+// subresource either: that one governs OwnerReferencesPermissionEnforcement,
+// and would only be needed to create an object owned by a ManagedCluster with
+// blockOwnerDeletion set, which the addon never does.
+// +kubebuilder:rbac:groups="cluster.open-cluster-management.io",resources=managedclusters,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups="authentication.open-cluster-management.io",resources=managedserviceaccounts,verbs=get;list;watch;create;update;delete
 
 type MultiKueueReconciler struct {

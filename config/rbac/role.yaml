@@ -35,14 +35,7 @@ rules:
   - get
   - list
   - patch
-  - update
   - watch
-- apiGroups:
-  - cluster.open-cluster-management.io
-  resources:
-  - managedclusters/finalizers
-  verbs:
-  - update
 - apiGroups:
   - kueue.openshift.io
   resources:
