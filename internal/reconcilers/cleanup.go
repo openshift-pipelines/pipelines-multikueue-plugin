@@ -325,9 +325,17 @@ func (r *MultiKueueReconciler) removeFromMultiKueueConfig(ctx context.Context, c
 	logger.Info("Removing cluster from the MultiKueueConfig",
 		"Name", clusterName, "MultiKueueConfig", MultiKueueConfigName)
 
-	cfg.Spec.Clusters = remaining
-	if err := r.Update(ctx, cfg); err != nil {
-		return fmt.Errorf("removing %q from MultiKueueConfig %q: %w", clusterName, MultiKueueConfigName, err)
+	if len(remaining) == 0 {
+		logger.Info("Removing MultiKueueConfig as this was remaining cluster in MultiKueueConfig", "Name", clusterName)
+		if err := r.Delete(ctx, cfg); err != nil {
+			return fmt.Errorf("deleting MultiKueueConfig %q: %w", MultiKueueConfigName, err)
+		}
+	} else {
+		cfg.Spec.Clusters = remaining
+		if err := r.Update(ctx, cfg); err != nil {
+			return fmt.Errorf("removing %q from MultiKueueConfig %q: %w", clusterName, MultiKueueConfigName, err)
+		}
 	}
+
 	return nil
 }

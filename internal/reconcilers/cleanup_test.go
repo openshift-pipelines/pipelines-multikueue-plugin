@@ -125,13 +125,13 @@ func TestRemoveFromMultiKueueConfig(t *testing.T) {
 			wantCfg: true,
 		},
 		{
-			// The Clusters field is omitempty, so a merge patch could not
-			// express this and would silently leave the entry behind.
-			name:    "removes the last entry",
+			// A MultiKueueConfig naming no clusters is not a configuration
+			// anything can use, so the last cluster takes it with it.
+			name:    "removes the config with its last entry",
 			start:   []string{"cluster1"},
 			remove:  "cluster1",
 			want:    nil,
-			wantCfg: true,
+			wantCfg: false,
 		},
 		{
 			name:    "leaves a cluster it does not name",
@@ -154,8 +154,16 @@ func TestRemoveFromMultiKueueConfig(t *testing.T) {
 				t.Fatalf("removeFromMultiKueueConfig() error = %v", err)
 			}
 
+			key := types.NamespacedName{Name: MultiKueueConfigName}
+			if !tc.wantCfg {
+				if !gone(t, c, &kueuev1beta2.MultiKueueConfig{}, key) {
+					t.Fatal("MultiKueueConfig still exists, want it gone with its last cluster")
+				}
+				return
+			}
+
 			got := &kueuev1beta2.MultiKueueConfig{}
-			if err := c.Get(ctx, types.NamespacedName{Name: MultiKueueConfigName}, got); err != nil {
+			if err := c.Get(ctx, key, got); err != nil {
 				t.Fatalf("MultiKueueConfig was not readable: %v", err)
 			}
 			if len(got.Spec.Clusters) != len(tc.want) {
@@ -488,12 +496,9 @@ func TestFinalizeProceedsWhenSpokeIsUnreachable(t *testing.T) {
 		t.Error("MultiKueueCluster still exists, hub cleanup did not run")
 	}
 
-	cfg := &kueuev1beta2.MultiKueueConfig{}
-	if err := c.Get(ctx, types.NamespacedName{Name: MultiKueueConfigName}, cfg); err != nil {
-		t.Fatalf("MultiKueueConfig was not readable: %v", err)
-	}
-	if len(cfg.Spec.Clusters) != 0 {
-		t.Errorf("clusters = %v, want cluster1 removed", cfg.Spec.Clusters)
+	// cluster1 was the only cluster the config named, so it goes with it.
+	if !gone(t, c, &kueuev1beta2.MultiKueueConfig{}, types.NamespacedName{Name: MultiKueueConfigName}) {
+		t.Error("MultiKueueConfig still exists, want it gone with its last cluster")
 	}
 
 	// The fake client drops an object once its last finalizer goes.
