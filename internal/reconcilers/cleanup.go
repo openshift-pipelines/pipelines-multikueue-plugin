@@ -107,7 +107,7 @@ func (r *MultiKueueReconciler) deleteIfAddonOwned(ctx context.Context, obj clien
 	kind := fmt.Sprintf("%T", obj)
 	key := client.ObjectKeyFromObject(obj)
 
-	if err := r.Get(ctx, key, obj); err != nil {
+	if err := r.liveReader().Get(ctx, key, obj); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
 		}
@@ -140,7 +140,7 @@ func (r *MultiKueueReconciler) removeFromMultiKueueConfig(ctx context.Context, c
 	logger := log.FromContext(ctx).WithName("removeFromMultiKueueConfig")
 
 	cfg := &kueuev1beta2.MultiKueueConfig{}
-	if err := r.Get(ctx, types.NamespacedName{Name: MultiKueueConfigName}, cfg); err != nil {
+	if err := r.liveReader().Get(ctx, types.NamespacedName{Name: MultiKueueConfigName}, cfg); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 

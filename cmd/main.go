@@ -75,7 +75,8 @@ func main() {
 func addMultiKueueReconciler(mgr ctrl.Manager) {
 
 	reconciler := &reconcilers.MultiKueueReconciler{
-		Client: mgr.GetClient(),
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
 	}
 
 	if err := reconciler.SetupWithManager(mgr); err != nil {

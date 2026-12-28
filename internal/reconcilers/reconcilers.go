@@ -40,6 +40,26 @@ import (
 
 type MultiKueueReconciler struct {
 	client.Client
+
+	// APIReader reads straight from the API server, bypassing the manager's
+	// cache. SetupWithManager fills it in; a nil one falls back to the cached
+	// client, which is what the unit tests run with.
+	APIReader client.Reader
+}
+
+// liveReader returns a reader that cannot answer from a stale cache.
+//
+// Ownership decisions on the deletion path are read first and acted on
+// destructively, which is exactly where a cache that is a moment behind does
+// the most damage: a Secret the addon created and someone has since replaced
+// still reads as the addon's. The delete preconditions make that a conflict
+// rather than a loss, but reading live means the question is usually answered
+// correctly in the first place.
+func (r *MultiKueueReconciler) liveReader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
 }
 
 const (
@@ -55,6 +75,10 @@ const (
 // inside a reconcile would write that map while the cache's goroutines read
 // it.
 func (r *MultiKueueReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.APIReader == nil {
+		r.APIReader = mgr.GetAPIReader()
+	}
+
 	scheme := mgr.GetScheme()
 
 	utilruntime.Must(clusterv1.Install(scheme)) // Register for OCM

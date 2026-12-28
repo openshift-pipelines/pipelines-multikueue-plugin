@@ -695,3 +695,48 @@ func TestEnsureMSADoesNotClaimAnAdoptedAccount(t *testing.T) {
 		t.Error("an adopted ManagedServiceAccount was stamped as the addon's")
 	}
 }
+
+// The ownership check is read live, not from the manager's cache. A cache
+// that is a moment behind still shows a Secret the addon created where
+// someone has since replaced it with their own, and this read is the one
+// thing standing between that Secret and a delete.
+func TestCleanupHubReadsOwnershipFromTheAPIServer(t *testing.T) {
+	ctx := context.Background()
+	kueueNS := common.GetKueueOperatorNamespace()
+
+	// What the API server holds: a Secret that is not the addon's.
+	live := newSecret(kueueNS, "cluster1", map[string][]byte{"kubeconfig": []byte("theirs")})
+	c := newFakeClient(t, live)
+
+	// What a lagging cache still remembers: the addon's own Secret, under the
+	// same name.
+	cached := addonOwned(newSecret(kueueNS, "cluster1", map[string][]byte{"kubeconfig": []byte("ours")}))
+
+	r := &MultiKueueReconciler{
+		Client:    staleSecretReader{Client: c, obj: cached},
+		APIReader: c,
+	}
+
+	if err := r.cleanupHub(ctx, "cluster1"); err != nil {
+		t.Fatalf("cleanupHub() error = %v", err)
+	}
+
+	if gone(t, c, &corev1.Secret{}, types.NamespacedName{Namespace: kueueNS, Name: "cluster1"}) {
+		t.Error("a Secret the addon did not create was deleted on the strength of a stale cached read")
+	}
+}
+
+// staleSecretReader answers Get for one Secret from a copy taken earlier, the
+// way a watch-backed cache that has not caught up does.
+type staleSecretReader struct {
+	client.Client
+	obj *corev1.Secret
+}
+
+func (s staleSecretReader) Get(ctx context.Context, key client.ObjectKey, out client.Object, opts ...client.GetOption) error {
+	if secret, ok := out.(*corev1.Secret); ok && key.Name == s.obj.Name && key.Namespace == s.obj.Namespace {
+		s.obj.DeepCopyInto(secret)
+		return nil
+	}
+	return s.Client.Get(ctx, key, out, opts...)
+}
