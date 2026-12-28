@@ -556,6 +556,89 @@ func TestFinalizeIgnoresClusterWithoutFinalizer(t *testing.T) {
 	}
 }
 
+// While a ManagedCluster is deleting, other controllers are dropping their own
+// finalizers, so the copy the teardown ran against goes out of date. Releasing
+// the addon's finalizer must not write that stale list back: the API server
+// reads finalizers it has already removed as new ones and rejects the whole
+// patch with
+//
+//	metadata.finalizers: Forbidden: no new finalizers can be added if the
+//	object is being deleted
+//
+// which leaves the cluster stuck in Terminating.
+func TestFinalizeDoesNotWriteBackAStaleFinalizerList(t *testing.T) {
+	ctx := context.Background()
+
+	const foreign = "managedclusterinfo.finalizers.open-cluster-management.io"
+
+	cluster := newManagedCluster("cluster1", "https://api.cluster1.example.com:6443")
+	cluster.Finalizers = []string{foreign, multiKueueFinalizer}
+	cluster.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+
+	c := newFakeClient(t, cluster, &kueuev1beta2.MultiKueueCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster1"},
+	})
+	r := &MultiKueueReconciler{Client: c}
+
+	// Another controller finishes its own cleanup while the teardown is in
+	// flight, so cluster is now behind the API server.
+	current := &clusterv1.ManagedCluster{}
+	if err := c.Get(ctx, types.NamespacedName{Name: "cluster1"}, current); err != nil {
+		t.Fatalf("ManagedCluster was not readable: %v", err)
+	}
+	controllerutil.RemoveFinalizer(current, foreign)
+	if err := c.Update(ctx, current); err != nil {
+		t.Fatalf("removing the foreign finalizer: %v", err)
+	}
+
+	if err := r.finalizeManagedCluster(ctx, cluster, false); err != nil {
+		t.Fatalf("finalizeManagedCluster() error = %v", err)
+	}
+
+	// With the last finalizer released the fake client drops the object. A
+	// surviving ManagedCluster means the foreign finalizer was put back.
+	got := &clusterv1.ManagedCluster{}
+	if !gone(t, c, got, types.NamespacedName{Name: "cluster1"}) {
+		t.Errorf("finalizers = %v, want the ManagedCluster released", got.Finalizers)
+	}
+}
+
+// A finalizer edit built from a copy the API server has moved past has to be
+// refused rather than applied over whatever is there now.
+func TestEnsureFinalizerRejectsAStaleCopy(t *testing.T) {
+	ctx := context.Background()
+
+	cluster := newManagedCluster("cluster1", "https://api.cluster1.example.com:6443")
+	c := newFakeClient(t, cluster)
+	r := &MultiKueueReconciler{Client: c}
+
+	stale := cluster.DeepCopy()
+
+	current := &clusterv1.ManagedCluster{}
+	if err := c.Get(ctx, types.NamespacedName{Name: "cluster1"}, current); err != nil {
+		t.Fatalf("ManagedCluster was not readable: %v", err)
+	}
+	current.Labels = map[string]string{"moved": "on"}
+	if err := c.Update(ctx, current); err != nil {
+		t.Fatalf("updating the ManagedCluster: %v", err)
+	}
+
+	err := r.ensureFinalizer(ctx, stale)
+	if !apierrors.IsConflict(err) {
+		t.Fatalf("ensureFinalizer() error = %v, want a conflict", err)
+	}
+
+	// A conflict is ordinary traffic: the reconcile comes back rather than
+	// reporting a failure.
+	res, err := requeueOnConflict(err)
+	if err != nil {
+		t.Errorf("requeueOnConflict() error = %v, want the conflict swallowed", err)
+	}
+	if res.RequeueAfter == 0 {
+		t.Errorf("requeueOnConflict() result = %+v, want a requeue", res)
+	}
+}
+
 // Reconcile must route a deleting cluster to the teardown rather than
 // bootstrapping it again.
 func TestReconcileFinalizesDeletingCluster(t *testing.T) {

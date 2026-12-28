@@ -113,7 +113,7 @@ func (r *MultiKueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	isLocalCluster := managedCluster.Labels["local-cluster"] == "true"
 
 	if !managedCluster.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, r.finalizeManagedCluster(ctx, managedCluster, isLocalCluster)
+		return requeueOnConflict(r.finalizeManagedCluster(ctx, managedCluster, isLocalCluster))
 	}
 
 	if isLocalCluster {
@@ -128,7 +128,7 @@ func (r *MultiKueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// part-way through the bootstrap still has to be cleaned up, and a
 	// finalizer added afterwards would miss exactly that window.
 	if err := r.ensureFinalizer(ctx, managedCluster); err != nil {
-		return ctrl.Result{}, err
+		return requeueOnConflict(err)
 	}
 
 	err := r.ensureMSA(ctx, clusterName)
@@ -170,6 +170,44 @@ func (r *MultiKueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 }
 
+// conflictRequeue is how long to wait before re-running a reconcile that lost
+// an optimistic-locking race.
+const conflictRequeue = 2 * time.Second
+
+// requeueOnConflict turns a stale-read conflict into a quiet requeue.
+//
+// A conflict says only that this pass worked from a copy the API server has
+// since moved past, which is ordinary traffic rather than a reconcile failure
+// worth logging as an error. The refreshed object is already on its way into
+// the cache, so the next pass starts from what the server actually holds.
+func requeueOnConflict(err error) (ctrl.Result, error) {
+	if apierrors.IsConflict(err) {
+		return ctrl.Result{RequeueAfter: conflictRequeue}, nil
+	}
+	return ctrl.Result{}, err
+}
+
+// finalizerPatch builds the patch for a finalizer edit on cluster.
+//
+// The optimistic lock is what keeps the edit from trampling other controllers'
+// finalizers. A merge patch replaces the finalizer list wholesale instead of
+// naming the single entry that changed, so it carries whatever list the copy
+// in hand happened to hold. That copy comes from a watch-backed cache: while a
+// ManagedCluster is being deleted, OCM's own controllers are dropping their
+// finalizers one after another, and a cache that is a moment behind still
+// lists entries the server has already removed. Sending that list back asks
+// for them to be put on again, which the API server refuses outright:
+//
+//	metadata.finalizers: Forbidden: no new finalizers can be added if the
+//	object is being deleted
+//
+// With the resourceVersion attached, a stale patch is rejected as a conflict
+// instead. Nothing is written, and the watch event that brings the cache up to
+// date re-triggers the reconcile, which then patches the current list.
+func finalizerPatch(cluster *clusterv1.ManagedCluster) client.Patch {
+	return client.MergeFromWithOptions(cluster.DeepCopy(), client.MergeFromWithOptimisticLock{})
+}
+
 // ensureFinalizer adds the cleanup finalizer to cluster if it is not already
 // there.
 func (r *MultiKueueReconciler) ensureFinalizer(ctx context.Context, cluster *clusterv1.ManagedCluster) error {
@@ -179,8 +217,35 @@ func (r *MultiKueueReconciler) ensureFinalizer(ctx context.Context, cluster *clu
 
 	log.FromContext(ctx).Info("Adding cleanup finalizer", "Name", cluster.Name)
 
-	patch := client.MergeFrom(cluster.DeepCopy())
+	patch := finalizerPatch(cluster)
 	controllerutil.AddFinalizer(cluster, multiKueueFinalizer)
+	return r.Patch(ctx, cluster, patch)
+}
+
+// releaseFinalizer drops the cleanup finalizer from the ManagedCluster named
+// name, so the object can finish deleting.
+//
+// The object is re-read rather than reusing the copy the teardown ran against.
+// A teardown talks to the spoke and to several hub resources, which takes long
+// enough that the finalizer list it started from is often out of date by the
+// time it returns; patching from a fresh read keeps the window in which the
+// list can move to a minimum. Anything that still slips through is caught by
+// the optimistic lock in finalizerPatch.
+func (r *MultiKueueReconciler) releaseFinalizer(ctx context.Context, name string) error {
+	cluster := &clusterv1.ManagedCluster{}
+	if err := r.Get(ctx, types.NamespacedName{Name: name}, cluster); err != nil {
+		// Already gone: the finalizer went with it.
+		return client.IgnoreNotFound(err)
+	}
+
+	if !controllerutil.ContainsFinalizer(cluster, multiKueueFinalizer) {
+		return nil
+	}
+
+	log.FromContext(ctx).Info("Removing cleanup finalizer", "Name", name)
+
+	patch := finalizerPatch(cluster)
+	controllerutil.RemoveFinalizer(cluster, multiKueueFinalizer)
 	return r.Patch(ctx, cluster, patch)
 }
 
@@ -212,11 +277,7 @@ func (r *MultiKueueReconciler) finalizeManagedCluster(
 		return err
 	}
 
-	logger.Info("Removing cleanup finalizer", "Name", cluster.Name)
-
-	patch := client.MergeFrom(cluster.DeepCopy())
-	controllerutil.RemoveFinalizer(cluster, multiKueueFinalizer)
-	return r.Patch(ctx, cluster, patch)
+	return r.releaseFinalizer(ctx, cluster.Name)
 }
 
 func (r *MultiKueueReconciler) ensureMSA(ctx context.Context, clusterName string) error {
