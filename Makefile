@@ -3,6 +3,7 @@ VERSION ?= nightly
 IMG ?= $(if $(KO_DOCKER_REPO),$(KO_DOCKER_REPO),quay.io/openshift-pipeline)/pipelines-multikueue-controller:${VERSION}
 KIND_CLUSTER ?= kind
 RELEASE_DIR ?= release
+NAMESPACE ?= openshift-pipelines
 
 # Get the currently used golang install path (in GOPATH/bin, unless GOBIN is set)
 ifeq (,$(shell go env GOBIN))
@@ -133,6 +134,7 @@ build-installer: manifests generate kustomize ## Generate a consolidated YAML wi
 release: kustomize manifests generate
 	mkdir -p ${RELEASE_DIR}
 	cd config && $(KUSTOMIZE) edit set image controller=${IMG}
+	cd config && $(KUSTOMIZE) edit set namespace ${NAMESPACE}
 	$(KUSTOMIZE) build config -o ${RELEASE_DIR}/release-${VERSION}.yaml
 
 ##@ Deployment
@@ -155,7 +157,7 @@ deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in
 	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}
 	cd config/webhook && $(KUSTOMIZE) edit set image controller=${IMG}
 	$(KUSTOMIZE) build config/default | $(KUBECTL) apply --server-side -f -
-	$(KUBECTL) wait --for=condition=Available deployment --all -n tekton-kueue --timeout=300s
+	$(KUBECTL) wait --for=condition=Available deployment --all -n ${NAMESPACE} --timeout=300s
 
 .PHONY: undeploy
 undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
@@ -261,4 +263,4 @@ load-image: docker-build
 .PHONY: apply
 apply: build release
 	$(KUBECTL) apply --server-side -f ${RELEASE_DIR}/release-${VERSION}.yaml
-	$(KUBECTL) wait --for=condition=Available deployment pipelines-multikueue-plugin-controller -n tekton-kueue --timeout=300s
+	$(KUBECTL) wait --for=condition=Available deployment pipelines-multikueue-plugin-controller -n ${NAMESPACE} --timeout=300s

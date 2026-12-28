@@ -8,9 +8,19 @@ rules:
   - ""
   resources:
   - namespaces
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - secrets
   verbs:
   - create
+  - delete
   - get
   - list
   - update
@@ -21,6 +31,7 @@ rules:
   - managedserviceaccounts
   verbs:
   - create
+  - delete
   - get
   - list
   - update
@@ -32,6 +43,7 @@ rules:
   verbs:
   - get
   - list
+  - patch
   - watch
 - apiGroups:
   - kueue.openshift.io
@@ -48,10 +60,21 @@ rules:
   - kueue.x-k8s.io
   resources:
   - admissionchecks
-  - clusterqueues
-  - localqueues
   - multikueueclusters
   - multikueueconfigs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - kueue.x-k8s.io
+  resources:
+  - clusterqueues
+  - localqueues
   - resourceflavors
   verbs:
   - create
@@ -78,6 +101,7 @@ rules:
   - manifestworks
   verbs:
   - create
+  - delete
   - get
   - list
   - patch

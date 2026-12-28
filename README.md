@@ -61,6 +61,20 @@ For each managed cluster, it:
 
 The local cluster is skipped when its `ManagedCluster` has the label `local-cluster=true`.
 
+### When a managed cluster is removed
+
+Deleting a `ManagedCluster` removes the hub records that exist only to serve it: the cluster is dropped from the `MultiKueueConfig` cluster list — and the config itself is deleted if that was the last cluster it named — then its `MultiKueueCluster`, kubeconfig Secret, bootstrap `ManifestWork` and `ManagedServiceAccount` go. Deleting the `ManifestWork` is what garbage-collects the RBAC the addon delivered to the spoke.
+
+**Only records the addon created are removed.** Each is stamped with `app.kubernetes.io/managed-by: pipelines-multikueue-plugin` when the controller creates it, and the cleanup deletes nothing that is missing the label. The names involved are ones a hub can already be using — the `ManagedServiceAccount` is always called `pipelines-multikueue`, and the kubeconfig Secret is named after the cluster — and a resource the addon merely adopted is not its to delete. The same holds for the `MultiKueueConfig`: one the addon did not create is left in place, keeping its entry for the departed cluster, because `spec.clusters` cannot be emptied either.
+
+Records created by a build older than this behaviour carry no label, so the cleanup will skip them. They have to be removed by hand, or labelled, once.
+
+The controller holds the object open with a finalizer while that runs. The cleanup itself needs only the cluster's name, but the finalizer is what makes it reliable: a controller that is restarting while a `ManagedCluster` is deleted never sees the deletion event, and nothing afterwards would bring the leftover records to its attention.
+
+**Nothing is removed from the managed cluster itself.** The operators the addon installed there, and the Kueue integration in its `TektonConfig`, stay until someone removes them. A cluster is usually detached because it was destroyed, so the spoke is as often as not unreachable; reaching for it on the deletion path would mean a teardown that is best-effort by construction, that holds the controller while it waits on an API server that may never answer, and that has to decide which of a spoke's shared operators and namespaces belong to the addon. Detaching a live cluster therefore leaves it working as it was, minus the hub-side routing that sent it work.
+
+Note that a `ManagedCluster` can sit in `Terminating` for a few minutes after the addon's finalizer is released. The remaining finalizers are OCM's own, and the detach completes when its cleanup does.
+
 ## Prerequisites
 
 - An OpenShift cluster acting as an Open Cluster Management hub
@@ -100,19 +114,22 @@ Point `KUBECONFIG` at the hub cluster, generate a release manifest for your imag
 
 ```sh
 export IMG=quay.io/<account>/pipelines-multikueue-controller:dev
+export NAMESPACE=openshift-pipelines
 
-kubectl create namespace tekton-kueue \
+kubectl create namespace "$NAMESPACE" \
   --dry-run=client -o yaml | kubectl apply -f -
 
-make release IMG="$IMG" VERSION=dev
+make release IMG="$IMG" VERSION=dev NAMESPACE="$NAMESPACE"
 kubectl apply --server-side -f release/release-dev.yaml
 kubectl rollout status \
   deployment/pipelines-multikueue-plugin-controller \
-  -n tekton-kueue \
+  -n "$NAMESPACE" \
   --timeout=5m
 ```
 
-The `release` target updates the image in `config/kustomization.yaml` and writes the rendered manifest to `release/release-<version>.yaml`.
+The `release` target updates the image and the namespace in `config/kustomization.yaml` and writes the rendered manifest to `release/release-<version>.yaml`.
+
+The controller is deployed into `openshift-pipelines` by default. `NAMESPACE` overrides that, and it has to be the same value everywhere: pass it to every `make` target in one run, since `make release` is what stamps it into the manifest, and read `-n openshift-pipelines` in the commands below as your namespace. Exporting it once, as above, is the least error-prone way. `make apply`, which builds, releases and applies in one step, reads the same variable and waits on the Deployment in whichever namespace it installed it.
 
 Verify the generated MultiKueue resources:
 
@@ -169,7 +186,7 @@ Pointing an operator at a different release is a matter of setting its channel o
 
 ```sh
 kubectl set env deployment/pipelines-multikueue-plugin-controller \
-  -n tekton-kueue \
+  -n openshift-pipelines \
   PIPELINES_OPERATOR_CHANNEL=pipelines-1.25
 ```
 
@@ -207,7 +224,7 @@ Every Subscription the controller creates points at a `CatalogSource` in the `op
 
 ```sh
 kubectl set env deployment/pipelines-multikueue-plugin-controller \
-  -n tekton-kueue \
+  -n openshift-pipelines \
   PIPELINES_OPERATOR_CATALOG=custom-pipelines-catalog
 ```
 
@@ -226,7 +243,7 @@ The OpenShift Pipelines operator is installed on managed clusters, which are whe
 
 ```sh
 kubectl set env deployment/pipelines-multikueue-plugin-controller \
-  -n tekton-kueue \
+  -n openshift-pipelines \
   INSTALL_PIPELINES_ON_HUB=true
 ```
 

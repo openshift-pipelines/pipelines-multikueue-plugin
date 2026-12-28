@@ -11,7 +11,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -44,9 +43,6 @@ func (b *ClusterBootstrap) Start(ctx context.Context) error {
 }
 
 func (b *ClusterBootstrap) bootstrap(ctx context.Context) error {
-	utilruntime.Must(olm.AddToScheme(b.Scheme()))
-	utilruntime.Must(operatorsv1.AddToScheme(b.Scheme()))
-
 	logger := log.FromContext(ctx)
 
 	logger.Info("Installing Operators on Cluster")
@@ -123,7 +119,8 @@ func allOperators(role string) []operator {
 	return operators
 }
 
-// +kubebuilder:rbac:groups="",resources=namespaces;secrets,verbs=get;list;watch;create;update
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups="operators.coreos.com",resources=subscriptions;operatorgroups,verbs=get;list;watch;create;update;patch
 
 func (r *ClusterBootstrap) ensureOperators(ctx context.Context) error {

@@ -537,13 +537,6 @@ func newSubscriptionOnChannel(namespace, name, pkg, channel string) *olm.Subscri
 	return sub
 }
 
-// addonOwned marks sub as installed by the addon, the way ensureOperator does
-// when it creates one.
-func addonOwned(sub *olm.Subscription) *olm.Subscription {
-	setAddonOwnership(sub)
-	return sub
-}
-
 // getSubscription reads a Subscription back with a live context, so it works
 // even after the test's own context has expired.
 func getSubscription(t *testing.T, c client.Client, namespace, name string) *olm.Subscription {

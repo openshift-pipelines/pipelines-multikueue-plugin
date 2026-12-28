@@ -15,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/klog/v2"
@@ -35,16 +34,27 @@ const (
 	PipelineResourceName      = "tekton.dev/pipelineruns"
 	ClusterRoleSpoke          = "Spoke"
 	TektonConfigName          = "config"
+
+	// KueueResourceName is the name of the singleton Kueue resource the Kueue
+	// Operator reconciles on every cluster.
+	KueueResourceName = "cluster"
 )
 
+// tektonConfigGVK identifies the singleton TektonConfig the addon patches to
+// turn the Kueue integration on and off. The Tekton operator's Go types are
+// not vendored, so it is addressed as an unstructured object.
+var tektonConfigGVK = schema.GroupVersionKind{
+	Group:   "operator.tekton.dev",
+	Version: "v1alpha1",
+	Kind:    "TektonConfig",
+}
+
 // +kubebuilder:rbac:groups="kueue.openshift.io",resources=kueues,verbs=get;list;create;patch;update;watch
-// +kubebuilder:rbac:groups="kueue.x-k8s.io",resources=multikueueclusters;multikueueconfigs;admissionchecks,verbs=get;list;create;patch;update;watch
+// +kubebuilder:rbac:groups="kueue.x-k8s.io",resources=multikueueclusters;multikueueconfigs;admissionchecks,verbs=get;list;create;patch;update;watch;delete
 // +kubebuilder:rbac:groups="kueue.x-k8s.io",resources=resourceflavors;clusterqueues;localqueues,verbs=get;list;create;patch;update;watch
 
 func (r *ClusterBootstrap) ensureKueue(ctx context.Context) error {
-	utilruntime.Must(kueuev1.AddToScheme(r.Scheme()))
-	utilruntime.Must(kueuev1beta2.AddToScheme(r.Scheme()))
-	kueueName := "cluster"
+	kueueName := KueueResourceName
 
 	// Declare and initialize the variable using Kueue's native structs
 	tektonFramework := kueuev1.ExternalFramework{
@@ -61,6 +71,9 @@ func (r *ClusterBootstrap) ensureKueue(ctx context.Context) error {
 	// 1. Try to get the Kueue
 	err := r.Get(ctx, key, kueue)
 	if err == nil {
+		// A Kueue the cluster already had is adopted, not owned: the Tekton
+		// framework is added to it, but it is deliberately left unstamped, so
+		// nothing can mistake it for one the addon created.
 		klog.V(4).Infof("Kueue %s already exists.", kueueName)
 		patch := client.MergeFrom(kueue.DeepCopy())
 		//If KueueCR  Allready Exists then Patch.
@@ -96,6 +109,13 @@ func (r *ClusterBootstrap) ensureKueue(ctx context.Context) error {
 			},
 		},
 	}
+	// Stamp ownership, as is done for the Subscriptions, OperatorGroups and
+	// Namespaces the addon creates. Nothing deletes a Kueue today — detaching
+	// a cluster leaves the spoke alone — but the label is what tells a Kueue
+	// the addon created apart from one it adopted, and only the created one
+	// would ever be the addon's to remove.
+	setAddonOwnership(kueue)
+
 	if err := r.Create(ctx, kueue); err != nil {
 		return err
 	}
@@ -107,11 +127,6 @@ func (r *ClusterBootstrap) enableKueueInTektonConfig(ctx context.Context) error 
 	logger := log.FromContext(ctx).WithName("enableKueueInTektonConfig")
 
 	logger.Info("Enabling Kueue on Spoke")
-	gvk := schema.GroupVersionKind{
-		Group:   "operator.tekton.dev",
-		Version: "v1alpha1",
-		Kind:    "TektonConfig",
-	}
 	// JSON Merge Patch payload
 	patchData := []byte(`{
         "spec": {
@@ -122,7 +137,7 @@ func (r *ClusterBootstrap) enableKueueInTektonConfig(ctx context.Context) error 
             }
         }
     }`)
-	return r.patchUnstructuredObject(ctx, gvk, TektonConfigName, patchData)
+	return r.patchUnstructuredObject(ctx, tektonConfigGVK, TektonConfigName, patchData)
 }
 
 func (r *ClusterBootstrap) patchUnstructuredObject(ctx context.Context, gvk schema.GroupVersionKind, name string, patchData []byte) error {
@@ -313,6 +328,7 @@ func (r *MultiKueueReconciler) ensureMultiKueueCluster(ctx context.Context, clus
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, mkc, func() error {
+		stampOwnershipOnCreate(mkc)
 		mkc.Spec.ClusterSource = kueuev1beta2.ClusterSource{
 			KubeConfig: &kueuev1beta2.KubeConfig{
 				LocationType: kueuev1beta2.SecretLocationType,
@@ -332,6 +348,10 @@ func (r *MultiKueueReconciler) ensureMultiKueueCluster(ctx context.Context, clus
 	}
 
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, mkConfig, func() error {
+		// A MultiKueueConfig the hub already had is shared, not the addon's:
+		// clusters are added to it, but it is left unstamped so the cleanup
+		// never deletes it.
+		stampOwnershipOnCreate(mkConfig)
 		if !slices.Contains(mkConfig.Spec.Clusters, clusterName) {
 			mkConfig.Spec.Clusters = append(mkConfig.Spec.Clusters, clusterName)
 		}
@@ -389,6 +409,7 @@ func (r *MultiKueueReconciler) ensureKubeConfigSecret(
 	}
 
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, target, func() error {
+		stampOwnershipOnCreate(target)
 		target.Type = corev1.SecretTypeOpaque
 
 		if target.Data == nil {

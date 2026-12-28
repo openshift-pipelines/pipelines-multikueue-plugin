@@ -22,7 +22,7 @@ const (
 	serviceAccountNamespace = "open-cluster-management-agent-addon" // Update if different
 )
 
-// +kubebuilder:rbac:groups="work.open-cluster-management.io",resources=manifestworks,verbs=get;list;create;patch;update;watch
+// +kubebuilder:rbac:groups="work.open-cluster-management.io",resources=manifestworks,verbs=get;list;create;patch;update;watch;delete
 
 // ensureBootstrapManifestWork creates/updates the ManifestWork that bootstraps
 // RBAC on the managed cluster.
@@ -43,6 +43,7 @@ func (r *MultiKueueReconciler) ensureBootstrapManifestWork(ctx context.Context, 
 
 	log.Info("Creating bootstrap manifestwork")
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, mw, func() error {
+		stampOwnershipOnCreate(mw)
 		mw.Spec.Workload.Manifests = manifestList
 		return nil
 	})
