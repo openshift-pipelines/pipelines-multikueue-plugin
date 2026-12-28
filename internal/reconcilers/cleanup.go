@@ -116,8 +116,19 @@ func (r *MultiKueueReconciler) removeFromMultiKueueConfig(ctx context.Context, c
 		"Name", clusterName, "MultiKueueConfig", MultiKueueConfigName)
 
 	if len(remaining) == 0 {
-		logger.Info("Removing MultiKueueConfig as this was remaining cluster in MultiKueueConfig", "Name", clusterName)
-		if err := r.Delete(ctx, cfg, client.Preconditions{ResourceVersion: &cfg.ResourceVersion, UID: &cfg.UID}); err != nil {
+		logger.Info("Deleting the MultiKueueConfig, its last cluster is going",
+			"Name", clusterName, "MultiKueueConfig", MultiKueueConfigName)
+
+		// Delete only the exact object that was read. Update refuses a stale
+		// write on its own, but Delete would not: the read is cache-backed, so
+		// a config that another reconcile has already extended with a live
+		// cluster can still look empty here, and deleting it would strip that
+		// cluster's routing. The preconditions turn such a read into a
+		// conflict, which comes back as a requeue.
+		if err := r.Delete(ctx, cfg, client.Preconditions{
+			UID:             &cfg.UID,
+			ResourceVersion: &cfg.ResourceVersion,
+		}); err != nil {
 			return fmt.Errorf("deleting MultiKueueConfig %q: %w", MultiKueueConfigName, err)
 		}
 	} else {

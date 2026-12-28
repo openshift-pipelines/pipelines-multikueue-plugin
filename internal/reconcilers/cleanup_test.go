@@ -500,3 +500,61 @@ func TestReconcileFinalizesDeletingCluster(t *testing.T) {
 		t.Error("a ManagedServiceAccount was created for a cluster that is being deleted")
 	}
 }
+
+// The MultiKueueConfig is shared: a cluster registered while this teardown is
+// in flight appends itself to the same object. Deleting a config that looked
+// empty in a cache-backed read would take that cluster's routing with it, so
+// the delete has to name the exact object that was read.
+func TestRemoveFromMultiKueueConfigWillNotDeleteANewerConfig(t *testing.T) {
+	ctx := context.Background()
+
+	cfg := &kueuev1beta2.MultiKueueConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: MultiKueueConfigName},
+		Spec:       kueuev1beta2.MultiKueueConfigSpec{Clusters: []string{"cluster1"}},
+	}
+	c := newFakeClient(t, cfg)
+	r := &MultiKueueReconciler{Client: c}
+
+	// Another reconcile registers a live cluster after the copy above was
+	// read, so cluster1 is no longer the only entry on the server.
+	current := &kueuev1beta2.MultiKueueConfig{}
+	if err := c.Get(ctx, types.NamespacedName{Name: MultiKueueConfigName}, current); err != nil {
+		t.Fatalf("MultiKueueConfig was not readable: %v", err)
+	}
+	current.Spec.Clusters = []string{"cluster1", "cluster2"}
+	if err := c.Update(ctx, current); err != nil {
+		t.Fatalf("registering cluster2: %v", err)
+	}
+
+	// Serve the stale copy to the teardown, as a lagging cache would.
+	r.Client = staleReader{Client: c, obj: cfg}
+
+	err := r.removeFromMultiKueueConfig(ctx, "cluster1")
+	if !apierrors.IsConflict(err) {
+		t.Fatalf("removeFromMultiKueueConfig() error = %v, want a conflict", err)
+	}
+
+	got := &kueuev1beta2.MultiKueueConfig{}
+	if err := c.Get(ctx, types.NamespacedName{Name: MultiKueueConfigName}, got); err != nil {
+		t.Fatalf("MultiKueueConfig was deleted, taking cluster2's routing with it: %v", err)
+	}
+	if len(got.Spec.Clusters) != 2 {
+		t.Errorf("clusters = %v, want both still registered", got.Spec.Clusters)
+	}
+}
+
+// staleReader answers Get for one object from a copy taken earlier, the way a
+// watch-backed cache that has not caught up does. Every other call goes
+// straight to the wrapped client.
+type staleReader struct {
+	client.Client
+	obj *kueuev1beta2.MultiKueueConfig
+}
+
+func (s staleReader) Get(ctx context.Context, key client.ObjectKey, out client.Object, opts ...client.GetOption) error {
+	if cfg, ok := out.(*kueuev1beta2.MultiKueueConfig); ok && key.Name == s.obj.Name {
+		s.obj.DeepCopyInto(cfg)
+		return nil
+	}
+	return s.Client.Get(ctx, key, out, opts...)
+}
