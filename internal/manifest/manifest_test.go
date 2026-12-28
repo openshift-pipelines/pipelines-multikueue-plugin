@@ -100,6 +100,82 @@ func TestManifestFSMissingFile(t *testing.T) {
 // enable Kueue. The ClusterRole shipped to the managed cluster has to carry
 // that permission or the patch is rejected at runtime.
 func TestClusterRoleGrantsTektonConfigAccess(t *testing.T) {
+	var found bool
+	for _, rule := range clusterRoleRules(t) {
+		if !slices.Contains(rule.APIGroups, "operator.tekton.dev") ||
+			!slices.Contains(rule.Resources, "tektonconfigs") {
+			continue
+		}
+		found = true
+		for _, verb := range []string{"get", "patch"} {
+			if !slices.Contains(rule.Verbs, verb) {
+				t.Errorf("tektonconfigs rule verbs = %v, missing %q", rule.Verbs, verb)
+			}
+		}
+	}
+	if !found {
+		t.Error("cluster-role.yaml has no rule for operator.tekton.dev/tektonconfigs")
+	}
+}
+
+// The syncer service runs on the spoke under the addon's ServiceAccount and
+// creates Secrets there. The ClusterRole shipped to the managed cluster has to
+// carry that permission or the create is rejected at runtime.
+func TestClusterRoleGrantsSecretAccess(t *testing.T) {
+	var found bool
+	for _, rule := range clusterRoleRules(t) {
+		if !slices.Contains(rule.APIGroups, "") ||
+			!slices.Contains(rule.Resources, "secrets") {
+			continue
+		}
+		found = true
+		for _, verb := range []string{"get", "create"} {
+			if !slices.Contains(rule.Verbs, verb) {
+				t.Errorf("secrets rule verbs = %v, missing %q", rule.Verbs, verb)
+			}
+		}
+	}
+	if !found {
+		t.Error("cluster-role.yaml has no rule for core/secrets")
+	}
+}
+
+// The grant on Secrets is deliberately narrow. This ClusterRole is bound
+// cluster-wide on the spoke, so list and watch would let anything holding the
+// addon's token enumerate every credential on that cluster, and update would
+// let it rewrite them. The syncer only needs to create its own Secrets and
+// read them back.
+//
+// Keeping Secrets in a rule of their own is what makes that possible: the
+// namespaces rule alongside it is much broader, and merging the two would
+// silently hand all of those verbs to Secrets as well. This test fails if that
+// happens.
+func TestClusterRoleDoesNotGrantBroadSecretAccess(t *testing.T) {
+	forbidden := []string{"list", "watch", "update", "patch", "delete", "deletecollection", "*"}
+
+	for _, rule := range clusterRoleRules(t) {
+		if !slices.Contains(rule.APIGroups, "") ||
+			!slices.Contains(rule.Resources, "secrets") {
+			continue
+		}
+		for _, verb := range forbidden {
+			if slices.Contains(rule.Verbs, verb) {
+				t.Errorf("secrets rule verbs = %v, must not include %q on a cluster-wide binding",
+					rule.Verbs, verb)
+			}
+		}
+	}
+}
+
+// clusterRoleRules parses the spoke ClusterRole's policy rules out of the
+// embedded manifest.
+func clusterRoleRules(t *testing.T) []struct {
+	APIGroups []string `json:"apiGroups"`
+	Resources []string `json:"resources"`
+	Verbs     []string `json:"verbs"`
+} {
+	t.Helper()
+
 	data, err := ManifestFS.ReadFile("manifests/cluster-role.yaml")
 	if err != nil {
 		t.Fatalf("ReadFile error = %v", err)
@@ -116,20 +192,5 @@ func TestClusterRoleGrantsTektonConfigAccess(t *testing.T) {
 		t.Fatalf("cluster-role.yaml is not valid YAML: %v", err)
 	}
 
-	var found bool
-	for _, rule := range role.Rules {
-		if !slices.Contains(rule.APIGroups, "operator.tekton.dev") ||
-			!slices.Contains(rule.Resources, "tektonconfigs") {
-			continue
-		}
-		found = true
-		for _, verb := range []string{"get", "patch"} {
-			if !slices.Contains(rule.Verbs, verb) {
-				t.Errorf("tektonconfigs rule verbs = %v, missing %q", rule.Verbs, verb)
-			}
-		}
-	}
-	if !found {
-		t.Error("cluster-role.yaml has no rule for operator.tekton.dev/tektonconfigs")
-	}
+	return role.Rules
 }
