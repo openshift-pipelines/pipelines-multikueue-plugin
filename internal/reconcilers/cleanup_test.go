@@ -7,8 +7,6 @@ import (
 
 	"github.com/openshift-pipelines/pipelines-multikueue-plugin/internal/common"
 	kueuev1 "github.com/openshift/kueue-operator/pkg/apis/kueueoperator/v1"
-	operatorsv1 "github.com/operator-framework/api/pkg/operators/v1"
-	olm "github.com/operator-framework/api/pkg/operators/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,8 +16,6 @@ import (
 	msav1beta1 "open-cluster-management.io/managed-serviceaccount/apis/authentication/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 )
@@ -90,7 +86,7 @@ func TestReconcileAddsFinalizerBeforeBootstrapping(t *testing.T) {
 }
 
 // A local cluster is never bootstrapped, so it must not pick up a finalizer
-// that would later run a teardown against the hub itself.
+// that would later have the addon delete records in its name.
 func TestReconcileLeavesLocalClusterAlone(t *testing.T) {
 	ctx := context.Background()
 	cluster := newManagedCluster("local-cluster")
@@ -276,199 +272,8 @@ func addonOwnedKueue() *kueuev1.Kueue {
 }
 
 // addonOwnedSub builds a Subscription the addon installed, with an installed
-// CSV for OLM to have left behind.
-func addonOwnedSub(namespace, pkg, csv string) *olm.Subscription {
-	sub := &olm.Subscription{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: pkg},
-		Spec:       &olm.SubscriptionSpec{Package: pkg, Channel: "stable"},
-		Status:     olm.SubscriptionStatus{InstalledCSV: csv},
-	}
-	setAddonOwnership(sub)
-	return sub
-}
-
-func TestTeardownUninstallsAddonOwnedOperators(t *testing.T) {
-	ctx := context.Background()
-	kueueNS := common.GetKueueOperatorNamespace()
-	certNS := common.GetCertManagerOperatorNamespace()
-
-	kueueNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: kueueNS}}
-	setAddonOwnership(kueueNamespace)
-	kueueGroup := &operatorsv1.OperatorGroup{
-		ObjectMeta: metav1.ObjectMeta{Namespace: kueueNS, Name: kueueNS},
-	}
-	setAddonOwnership(kueueGroup)
-
-	c := newFakeClient(t,
-		addonOwnedSub(kueueNS, common.KueueOperatorPackage, "kueue-operator.v1.4.0"),
-		&olm.ClusterServiceVersion{
-			ObjectMeta: metav1.ObjectMeta{Namespace: kueueNS, Name: "kueue-operator.v1.4.0"},
-		},
-		kueueNamespace,
-		kueueGroup,
-		addonOwnedKueue(),
-		// cert-manager was already on the cluster: no ownership label.
-		&olm.Subscription{
-			ObjectMeta: metav1.ObjectMeta{Namespace: certNS, Name: common.CertManagerOperatorPackage},
-			Spec:       &olm.SubscriptionSpec{Package: common.CertManagerOperatorPackage},
-			Status:     olm.SubscriptionStatus{InstalledCSV: "cert-manager.v1.0.0"},
-		},
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: certNS}},
-		newTektonConfig(TektonConfigName, map[string]any{"disabled": false}),
-	)
-
-	b := &ClusterBootstrap{Client: c, ClusterRole: ClusterRoleSpoke}
-	if err := b.teardown(ctx); err != nil {
-		t.Fatalf("teardown() error = %v", err)
-	}
-
-	// The addon's own operator goes, CSV included.
-	if !gone(t, c, &olm.Subscription{}, types.NamespacedName{Namespace: kueueNS, Name: common.KueueOperatorPackage}) {
-		t.Error("addon-installed Subscription still exists")
-	}
-	if !gone(t, c, &olm.ClusterServiceVersion{}, types.NamespacedName{Namespace: kueueNS, Name: "kueue-operator.v1.4.0"}) {
-		t.Error("CSV of the addon-installed operator still exists, the operator would keep running")
-	}
-	if !gone(t, c, &operatorsv1.OperatorGroup{}, types.NamespacedName{Namespace: kueueNS, Name: kueueNS}) {
-		t.Error("addon-created OperatorGroup still exists")
-	}
-	if !gone(t, c, &corev1.Namespace{}, types.NamespacedName{Name: kueueNS}) {
-		t.Error("addon-created Namespace still exists")
-	}
-	if !gone(t, c, &kueuev1.Kueue{}, types.NamespacedName{Name: KueueResourceName}) {
-		t.Error("Kueue resource still exists")
-	}
-
-	// Everything the addon only adopted stays put.
-	if gone(t, c, &olm.Subscription{}, types.NamespacedName{Namespace: certNS, Name: common.CertManagerOperatorPackage}) {
-		t.Error("cert-manager Subscription was deleted, want operators the addon did not install left alone")
-	}
-	if gone(t, c, &corev1.Namespace{}, types.NamespacedName{Name: certNS}) {
-		t.Error("cert-manager Namespace was deleted, want namespaces the addon did not create left alone")
-	}
-
-	// The Tekton integration is switched back off.
-	if !kueueBool(t, getTektonConfig(t, c, TektonConfigName), "disabled") {
-		t.Error("spec.kueue.disabled = false, want the integration disabled again")
-	}
-}
-
-// A Kueue the cluster already had is adopted, never owned. Deleting it would
-// take Kueue down for every other workload on the spoke, so the teardown has
-// to leave it — along with the operator running it.
-func TestTeardownKeepsAdoptedKueue(t *testing.T) {
-	ctx := context.Background()
-	kueueNS := common.GetKueueOperatorNamespace()
-
-	c := newFakeClient(t,
-		// No ownership label on either: both were already on the cluster.
-		&kueuev1.Kueue{ObjectMeta: metav1.ObjectMeta{Name: KueueResourceName}},
-		&olm.Subscription{
-			ObjectMeta: metav1.ObjectMeta{Namespace: kueueNS, Name: common.KueueOperatorPackage},
-			Spec:       &olm.SubscriptionSpec{Package: common.KueueOperatorPackage},
-			Status:     olm.SubscriptionStatus{InstalledCSV: "kueue-operator.v1.4.0"},
-		},
-		&olm.ClusterServiceVersion{
-			ObjectMeta: metav1.ObjectMeta{Namespace: kueueNS, Name: "kueue-operator.v1.4.0"},
-		},
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: kueueNS}},
-		&operatorsv1.OperatorGroup{
-			ObjectMeta: metav1.ObjectMeta{Namespace: kueueNS, Name: kueueNS},
-		},
-		newTektonConfig(TektonConfigName, map[string]any{"disabled": false}),
-	)
-
-	b := &ClusterBootstrap{Client: c, ClusterRole: ClusterRoleSpoke}
-	if err := b.teardown(ctx); err != nil {
-		t.Fatalf("teardown() error = %v", err)
-	}
-
-	if gone(t, c, &kueuev1.Kueue{}, types.NamespacedName{Name: KueueResourceName}) {
-		t.Error("adopted Kueue was deleted, want it left in place")
-	}
-	if gone(t, c, &olm.Subscription{}, types.NamespacedName{Namespace: kueueNS, Name: common.KueueOperatorPackage}) {
-		t.Error("adopted Kueue Subscription was deleted, want it left in place")
-	}
-	if gone(t, c, &olm.ClusterServiceVersion{}, types.NamespacedName{Namespace: kueueNS, Name: "kueue-operator.v1.4.0"}) {
-		t.Error("CSV of an adopted operator was deleted, want it left in place")
-	}
-	if gone(t, c, &operatorsv1.OperatorGroup{}, types.NamespacedName{Namespace: kueueNS, Name: kueueNS}) {
-		t.Error("pre-existing OperatorGroup was deleted, want it left in place")
-	}
-	if gone(t, c, &corev1.Namespace{}, types.NamespacedName{Name: kueueNS}) {
-		t.Error("pre-existing Namespace was deleted, want it left in place")
-	}
-}
-
-// Ownership is decided per resource, so a cluster that had Kueue already but
-// got its Pipelines operator from the addon loses only the latter.
-func TestTeardownMixedOwnershipDeletesOnlyAddonResources(t *testing.T) {
-	ctx := context.Background()
-	kueueNS := common.GetKueueOperatorNamespace()
-	pipelinesNS := common.GetPipelinesOperatorNamespace()
-
-	c := newFakeClient(t,
-		// Pre-existing Kueue and its operator.
-		&kueuev1.Kueue{ObjectMeta: metav1.ObjectMeta{Name: KueueResourceName}},
-		&olm.Subscription{
-			ObjectMeta: metav1.ObjectMeta{Namespace: kueueNS, Name: common.KueueOperatorPackage},
-			Spec:       &olm.SubscriptionSpec{Package: common.KueueOperatorPackage},
-		},
-		// Pipelines came from the addon.
-		addonOwnedSub(pipelinesNS, common.PipelinesOperatorPackage, "pipelines.v1.24.0"),
-		&olm.ClusterServiceVersion{
-			ObjectMeta: metav1.ObjectMeta{Namespace: pipelinesNS, Name: "pipelines.v1.24.0"},
-		},
-		newTektonConfig(TektonConfigName, map[string]any{"disabled": false}),
-	)
-
-	b := &ClusterBootstrap{Client: c, ClusterRole: ClusterRoleSpoke}
-	if err := b.teardown(ctx); err != nil {
-		t.Fatalf("teardown() error = %v", err)
-	}
-
-	if gone(t, c, &kueuev1.Kueue{}, types.NamespacedName{Name: KueueResourceName}) {
-		t.Error("adopted Kueue was deleted, want it left in place")
-	}
-	if gone(t, c, &olm.Subscription{}, types.NamespacedName{Namespace: kueueNS, Name: common.KueueOperatorPackage}) {
-		t.Error("adopted Kueue Subscription was deleted, want it left in place")
-	}
-	if !gone(t, c, &olm.Subscription{}, types.NamespacedName{Namespace: pipelinesNS, Name: common.PipelinesOperatorPackage}) {
-		t.Error("addon-installed Pipelines Subscription still exists")
-	}
-	if !gone(t, c, &olm.ClusterServiceVersion{}, types.NamespacedName{Namespace: pipelinesNS, Name: "pipelines.v1.24.0"}) {
-		t.Error("CSV of the addon-installed Pipelines operator still exists")
-	}
-}
-
-// A namespace the cluster already had, such as openshift-operators, carries no
-// ownership label and must survive even when the operator inside it was the
-// addon's.
-func TestTeardownKeepsPreExistingNamespace(t *testing.T) {
-	ctx := context.Background()
-	pipelinesNS := common.GetPipelinesOperatorNamespace()
-
-	c := newFakeClient(t,
-		addonOwnedSub(pipelinesNS, common.PipelinesOperatorPackage, "pipelines.v1.24.0"),
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: pipelinesNS}},
-		newTektonConfig(TektonConfigName, map[string]any{"disabled": false}),
-	)
-
-	b := &ClusterBootstrap{Client: c, ClusterRole: ClusterRoleSpoke}
-	if err := b.teardown(ctx); err != nil {
-		t.Fatalf("teardown() error = %v", err)
-	}
-
-	if !gone(t, c, &olm.Subscription{}, types.NamespacedName{Namespace: pipelinesNS, Name: common.PipelinesOperatorPackage}) {
-		t.Error("addon-installed Subscription still exists")
-	}
-	if gone(t, c, &corev1.Namespace{}, types.NamespacedName{Name: pipelinesNS}) {
-		t.Errorf("namespace %s was deleted, want a pre-existing namespace left alone", pipelinesNS)
-	}
-}
-
-// A spoke that answers nothing must not hold a reconcile open, so every call
-// to it carries a deadline of its own.
+// A spoke that answers nothing must not hold a reconcile open, so every
+// bootstrap call to it carries a deadline of its own.
 func TestSpokeRESTConfigIsBounded(t *testing.T) {
 	cluster := newManagedCluster("cluster1", "https://api.cluster1.example.com:6443")
 	secret := newSecret("cluster1", "token", map[string][]byte{
@@ -489,52 +294,11 @@ func TestSpokeRESTConfigIsBounded(t *testing.T) {
 	}
 }
 
-// The spoke phase runs under a deadline; hub cleanup must not inherit it. A
-// spoke that burns the whole budget would otherwise take the hub's records
-// down with it, and the finalizer would never be released.
-func TestHubCleanupDoesNotInheritTheSpokeDeadline(t *testing.T) {
-	ctx := context.Background()
-
-	cluster := newManagedCluster("cluster1", "https://api.cluster1.example.com:6443")
-	cluster.Finalizers = []string{multiKueueFinalizer}
-	cluster.DeletionTimestamp = &metav1.Time{Time: time.Now()}
-
-	var deadlines []bool
-	c := fake.NewClientBuilder().
-		WithScheme(newTestScheme(t)).
-		WithObjects(cluster, &kueuev1beta2.MultiKueueCluster{
-			ObjectMeta: metav1.ObjectMeta{Name: "cluster1"},
-		}).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-				_, ok := ctx.Deadline()
-				deadlines = append(deadlines, ok)
-				return c.Delete(ctx, obj, opts...)
-			},
-		}).
-		Build()
-	r := &MultiKueueReconciler{Client: c}
-
-	// No ManagedServiceAccount exists, so the spoke phase fails before it
-	// deletes anything: every Delete recorded here belongs to hub cleanup.
-	if err := r.cleanupManagedCluster(ctx, cluster); err != nil {
-		t.Fatalf("cleanupManagedCluster() error = %v", err)
-	}
-
-	if len(deadlines) == 0 {
-		t.Fatal("no hub resources were deleted, the test proves nothing")
-	}
-	for i, hasDeadline := range deadlines {
-		if hasDeadline {
-			t.Errorf("hub delete %d ran under a deadline, want the original context", i)
-		}
-	}
-}
-
-// An unreachable spoke is the normal case when a cluster has been destroyed.
-// Hub cleanup still has to run and the finalizer still has to be released,
-// otherwise the ManagedCluster is stuck in Terminating for good.
-func TestFinalizeProceedsWhenSpokeIsUnreachable(t *testing.T) {
+// Finalizing clears every hub record the cluster owned and then releases the
+// finalizer. Nothing here depends on the spoke being reachable — it is not
+// contacted at all — and the release has to happen either way, otherwise the
+// ManagedCluster is stuck in Terminating for good.
+func TestFinalizeCleansTheHubAndReleases(t *testing.T) {
 	ctx := context.Background()
 	kueueNS := common.GetKueueOperatorNamespace()
 
@@ -544,7 +308,6 @@ func TestFinalizeProceedsWhenSpokeIsUnreachable(t *testing.T) {
 
 	c := newFakeClient(t,
 		cluster,
-		// No ManagedServiceAccount, so the spoke cannot be reached at all.
 		&kueuev1beta2.MultiKueueCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster1"}},
 		&kueuev1beta2.MultiKueueConfig{
 			ObjectMeta: metav1.ObjectMeta{Name: MultiKueueConfigName},
@@ -573,9 +336,10 @@ func TestFinalizeProceedsWhenSpokeIsUnreachable(t *testing.T) {
 	}
 }
 
-// A local cluster carrying the finalizer is released without a teardown: it
-// was never bootstrapped, and running one would target the hub itself.
-func TestFinalizeSkipsTeardownForLocalCluster(t *testing.T) {
+// A local cluster carrying the finalizer is released without any deletions:
+// it was never registered, so no hub record is named after it, and anything
+// that happens to be is not the addon's.
+func TestFinalizeSkipsCleanupForLocalCluster(t *testing.T) {
 	ctx := context.Background()
 
 	cluster := newManagedCluster("local-cluster")
@@ -705,7 +469,7 @@ func TestEnsureFinalizerRejectsAStaleCopy(t *testing.T) {
 	}
 }
 
-// Reconcile must route a deleting cluster to the teardown rather than
+// Reconcile must route a deleting cluster to the cleanup rather than
 // bootstrapping it again.
 func TestReconcileFinalizesDeletingCluster(t *testing.T) {
 	ctx := context.Background()
@@ -729,7 +493,7 @@ func TestReconcileFinalizesDeletingCluster(t *testing.T) {
 	}
 
 	if !gone(t, c, &kueuev1beta2.MultiKueueCluster{}, types.NamespacedName{Name: "cluster1"}) {
-		t.Error("MultiKueueCluster still exists, the teardown did not run")
+		t.Error("MultiKueueCluster still exists, the cleanup did not run")
 	}
 	// No ManagedServiceAccount should have been created on the way out.
 	if !gone(t, c, &msav1beta1.ManagedServiceAccount{}, types.NamespacedName{Namespace: "cluster1", Name: msaName}) {

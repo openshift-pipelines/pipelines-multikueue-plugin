@@ -276,14 +276,13 @@ func (r *MultiKueueReconciler) releaseFinalizer(ctx context.Context, name string
 	return r.Patch(ctx, cluster, patch)
 }
 
-// finalizeManagedCluster runs the teardown for a ManagedCluster that is being
+// finalizeManagedCluster cleans up after a ManagedCluster that is being
 // deleted and then releases the finalizer so the object can go.
 //
 // The finalizer is only released once cleanup has returned without error. A
 // failure leaves it in place and the error is returned, so the controller
-// retries with backoff rather than dropping the remaining resources on the
-// floor. Note that an unreachable spoke is not such a failure — see
-// cleanupManagedCluster.
+// retries with backoff rather than dropping the remaining hub records on the
+// floor.
 func (r *MultiKueueReconciler) finalizeManagedCluster(
 	ctx context.Context,
 	cluster *clusterv1.ManagedCluster,
@@ -295,12 +294,12 @@ func (r *MultiKueueReconciler) finalizeManagedCluster(
 		return nil
 	}
 
-	// A local cluster is skipped on the way in and never bootstrapped, so it
-	// has nothing to tear down. Should one somehow carry the finalizer, it is
-	// released without touching the cluster.
+	// A local cluster is skipped on the way in and never registered, so there
+	// are no hub records in its name to remove. Should one somehow carry the
+	// finalizer, it is released without deleting anything.
 	if isLocalCluster {
 		logger.Info("Skipping cleanup for Local Cluster", "Name", cluster.Name)
-	} else if err := r.cleanupManagedCluster(ctx, cluster); err != nil {
+	} else if err := r.cleanupHub(ctx, cluster.Name); err != nil {
 		return err
 	}
 

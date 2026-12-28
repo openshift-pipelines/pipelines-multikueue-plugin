@@ -32,3 +32,6 @@ go.work.sum
 
 # Cluster credentials
 cluster.txt
+
+# Rendered release manifests
+/release/

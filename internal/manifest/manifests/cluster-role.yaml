@@ -13,14 +13,12 @@ rules:
       - create
       - update
       - patch
-      - delete
   - apiGroups: [""]
     resources:
       - secrets
     verbs:
       - create
       - get
-
   - apiGroups:
       - operators.coreos.com
     resources:
@@ -35,7 +33,6 @@ rules:
       - create
       - update
       - patch
-      - delete
 
   - apiGroups:
       - kueue.openshift.io
@@ -46,7 +43,6 @@ rules:
       - create
       - update
       - patch
-      - delete
 
   - apiGroups:
       - kueue.x-k8s.io

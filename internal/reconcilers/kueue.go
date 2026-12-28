@@ -49,7 +49,7 @@ var tektonConfigGVK = schema.GroupVersionKind{
 	Kind:    "TektonConfig",
 }
 
-// +kubebuilder:rbac:groups="kueue.openshift.io",resources=kueues,verbs=get;list;create;patch;update;watch;delete
+// +kubebuilder:rbac:groups="kueue.openshift.io",resources=kueues,verbs=get;list;create;patch;update;watch
 // +kubebuilder:rbac:groups="kueue.x-k8s.io",resources=multikueueclusters;multikueueconfigs;admissionchecks,verbs=get;list;create;patch;update;watch;delete
 // +kubebuilder:rbac:groups="kueue.x-k8s.io",resources=resourceflavors;clusterqueues;localqueues,verbs=get;list;create;patch;update;watch
 
@@ -109,9 +109,11 @@ func (r *ClusterBootstrap) ensureKueue(ctx context.Context) error {
 			},
 		},
 	}
-	// Stamp ownership so the teardown knows this Kueue is the addon's to
-	// remove, as is done for the Subscriptions, OperatorGroups and Namespaces
-	// the addon creates.
+	// Stamp ownership, as is done for the Subscriptions, OperatorGroups and
+	// Namespaces the addon creates. Nothing deletes a Kueue today — detaching
+	// a cluster leaves the spoke alone — but the label is what tells a Kueue
+	// the addon created apart from one it adopted, and only the created one
+	// would ever be the addon's to remove.
 	setAddonOwnership(kueue)
 
 	if err := r.Create(ctx, kueue); err != nil {
@@ -132,24 +134,6 @@ func (r *ClusterBootstrap) enableKueueInTektonConfig(ctx context.Context) error 
                 "disabled": false,
 				"multi-cluster-disabled": true,
 				"multi-cluster-role": ""
-            }
-        }
-    }`)
-	return r.patchUnstructuredObject(ctx, tektonConfigGVK, TektonConfigName, patchData)
-}
-
-// disableKueueInTektonConfig reverses enableKueueInTektonConfig. Only the
-// disabled flag is flipped back: the multi-cluster fields it also writes are
-// already at the values a cluster that never joined would carry, so restoring
-// them would be a no-op.
-func (r *ClusterBootstrap) disableKueueInTektonConfig(ctx context.Context) error {
-	logger := log.FromContext(ctx).WithName("disableKueueInTektonConfig")
-
-	logger.Info("Disabling Kueue on Spoke")
-	patchData := []byte(`{
-        "spec": {
-            "kueue": {
-                "disabled": true
             }
         }
     }`)

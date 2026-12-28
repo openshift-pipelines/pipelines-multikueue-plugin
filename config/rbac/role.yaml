@@ -8,6 +8,15 @@ rules:
   - ""
   resources:
   - namespaces
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - secrets
   verbs:
   - create
@@ -42,7 +51,6 @@ rules:
   - kueues
   verbs:
   - create
-  - delete
   - get
   - list
   - patch
@@ -78,20 +86,10 @@ rules:
 - apiGroups:
   - operators.coreos.com
   resources:
-  - clusterserviceversions
-  verbs:
-  - delete
-  - get
-  - list
-  - watch
-- apiGroups:
-  - operators.coreos.com
-  resources:
   - operatorgroups
   - subscriptions
   verbs:
   - create
-  - delete
   - get
   - list
   - patch
