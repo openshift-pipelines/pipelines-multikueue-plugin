@@ -325,7 +325,7 @@ func TestEnsureKueuePatchesExisting(t *testing.T) {
 	assert.Equal(t, kueue.Spec.Config.MultiKueue.ExternalFrameworks[1], tektonFramework)
 
 	// A Kueue the cluster already had is adopted, not owned. Stamping it here
-	// would make the teardown delete something the addon did not create.
+	// would mark something the addon did not create as its own.
 	assert.False(t, isAddonOwned(kueue), "an adopted Kueue must not be marked as addon-owned")
 }
 

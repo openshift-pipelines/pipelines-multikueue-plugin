@@ -199,7 +199,7 @@ func TestReconcileLocalClusterLabelFalse(t *testing.T) {
 	}
 }
 
-// A ManagedCluster that is already gone has had its teardown run from the
+// A ManagedCluster that is already gone has had its cleanup run from the
 // finalizer, so there is nothing left to do and nothing to retry. Returning an
 // error here would requeue the key forever.
 func TestReconcileMissingCluster(t *testing.T) {

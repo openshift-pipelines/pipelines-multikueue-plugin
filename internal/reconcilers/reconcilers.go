@@ -131,21 +131,28 @@ func (r *MultiKueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	managedCluster := &clusterv1.ManagedCluster{}
 	if err := r.Get(ctx, req.NamespacedName, managedCluster); err != nil {
-		// The teardown runs from the finalizer, while the object is still
+		// The cleanup runs from the finalizer, while the object is still
 		// there. By the time it has gone there is nothing left to act on.
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
 	// If managed cluster is local cluster then   return
 	isLocalCluster := managedCluster.Labels["local-cluster"] == "true"
-
-	if !managedCluster.DeletionTimestamp.IsZero() {
-		return requeueOnConflict(r.finalizeManagedCluster(ctx, managedCluster, isLocalCluster))
-	}
-
 	if isLocalCluster {
+		// Nothing was ever bootstrapped for it, so there is nothing to clean
+		// up. One relabelled after the fact can still carry the finalizer
+		// though, and skipping a deleting object that holds it would hang the
+		// deletion for good.
+		if !managedCluster.DeletionTimestamp.IsZero() {
+			return requeueOnConflict(r.releaseFinalizer(ctx, req.Name))
+		}
+
 		logger.Info("Skipping Local Cluster", "Namespace", req.Namespace, "Name", req.Name)
 		return ctrl.Result{}, nil
+	}
+
+	if !managedCluster.DeletionTimestamp.IsZero() {
+		return requeueOnConflict(r.finalizeManagedCluster(ctx, managedCluster))
 	}
 
 	logger.Info("Reconciling MultiKueue Cluster", "Namespace", req.Namespace, "Name", req.Name)
@@ -252,12 +259,12 @@ func (r *MultiKueueReconciler) ensureFinalizer(ctx context.Context, cluster *clu
 // releaseFinalizer drops the cleanup finalizer from the ManagedCluster named
 // name, so the object can finish deleting.
 //
-// The object is re-read rather than reusing the copy the teardown ran against.
-// A teardown talks to the spoke and to several hub resources, which takes long
-// enough that the finalizer list it started from is often out of date by the
-// time it returns; patching from a fresh read keeps the window in which the
-// list can move to a minimum. Anything that still slips through is caught by
-// the optimistic lock in finalizerPatch.
+// The object is re-read rather than reusing the copy the cleanup ran against.
+// Cleanup deletes several hub resources, and OCM's own controllers are
+// dropping their finalizers from this object the whole time, so the list it
+// started from is easily out of date by the time it returns; patching from a
+// fresh read keeps that window to a minimum. Anything that still slips
+// through is caught by the optimistic lock in finalizerPatch.
 func (r *MultiKueueReconciler) releaseFinalizer(ctx context.Context, name string) error {
 	cluster := &clusterv1.ManagedCluster{}
 	if err := r.Get(ctx, types.NamespacedName{Name: name}, cluster); err != nil {
@@ -283,23 +290,12 @@ func (r *MultiKueueReconciler) releaseFinalizer(ctx context.Context, name string
 // failure leaves it in place and the error is returned, so the controller
 // retries with backoff rather than dropping the remaining hub records on the
 // floor.
-func (r *MultiKueueReconciler) finalizeManagedCluster(
-	ctx context.Context,
-	cluster *clusterv1.ManagedCluster,
-	isLocalCluster bool,
-) error {
-	logger := log.FromContext(ctx)
-
+func (r *MultiKueueReconciler) finalizeManagedCluster(ctx context.Context, cluster *clusterv1.ManagedCluster) error {
 	if !controllerutil.ContainsFinalizer(cluster, multiKueueFinalizer) {
 		return nil
 	}
 
-	// A local cluster is skipped on the way in and never registered, so there
-	// are no hub records in its name to remove. Should one somehow carry the
-	// finalizer, it is released without deleting anything.
-	if isLocalCluster {
-		logger.Info("Skipping cleanup for Local Cluster", "Name", cluster.Name)
-	} else if err := r.cleanupHub(ctx, cluster.Name); err != nil {
+	if err := r.cleanupHub(ctx, cluster.Name); err != nil {
 		return err
 	}
 

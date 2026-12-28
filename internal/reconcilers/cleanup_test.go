@@ -317,7 +317,7 @@ func TestFinalizeCleansTheHubAndReleases(t *testing.T) {
 	)
 	r := &MultiKueueReconciler{Client: c}
 
-	if err := r.finalizeManagedCluster(ctx, cluster, false); err != nil {
+	if err := r.finalizeManagedCluster(ctx, cluster); err != nil {
 		t.Fatalf("finalizeManagedCluster() error = %v, want the spoke failure swallowed", err)
 	}
 
@@ -336,10 +336,11 @@ func TestFinalizeCleansTheHubAndReleases(t *testing.T) {
 	}
 }
 
-// A local cluster carrying the finalizer is released without any deletions:
-// it was never registered, so no hub record is named after it, and anything
-// that happens to be is not the addon's.
-func TestFinalizeSkipsCleanupForLocalCluster(t *testing.T) {
+// A local cluster is skipped wholesale, deletion included — but one that is
+// relabelled after being bootstrapped still carries the finalizer, and
+// skipping it outright would leave the object in Terminating for good. The
+// finalizer is released without deleting any hub record.
+func TestReconcileReleasesALocalClusterWithoutCleaningUp(t *testing.T) {
 	ctx := context.Background()
 
 	cluster := newManagedCluster("local-cluster")
@@ -353,8 +354,8 @@ func TestFinalizeSkipsCleanupForLocalCluster(t *testing.T) {
 	c := newFakeClient(t, cluster, hubKueue)
 	r := &MultiKueueReconciler{Client: c}
 
-	if err := r.finalizeManagedCluster(ctx, cluster, true); err != nil {
-		t.Fatalf("finalizeManagedCluster() error = %v", err)
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "local-cluster"}}); err != nil {
+		t.Fatalf("Reconcile() error = %v", err)
 	}
 
 	if gone(t, c, &kueuev1beta2.MultiKueueCluster{}, types.NamespacedName{Name: "local-cluster"}) {
@@ -378,7 +379,7 @@ func TestFinalizeIgnoresClusterWithoutFinalizer(t *testing.T) {
 	c := newFakeClient(t, cluster, mkc)
 	r := &MultiKueueReconciler{Client: c}
 
-	if err := r.finalizeManagedCluster(ctx, cluster, false); err != nil {
+	if err := r.finalizeManagedCluster(ctx, cluster); err != nil {
 		t.Fatalf("finalizeManagedCluster() error = %v", err)
 	}
 	if gone(t, c, &kueuev1beta2.MultiKueueCluster{}, types.NamespacedName{Name: "cluster1"}) {
@@ -387,7 +388,7 @@ func TestFinalizeIgnoresClusterWithoutFinalizer(t *testing.T) {
 }
 
 // While a ManagedCluster is deleting, other controllers are dropping their own
-// finalizers, so the copy the teardown ran against goes out of date. Releasing
+// finalizers, so the copy the cleanup ran against goes out of date. Releasing
 // the addon's finalizer must not write that stale list back: the API server
 // reads finalizers it has already removed as new ones and rejects the whole
 // patch with
@@ -410,7 +411,7 @@ func TestFinalizeDoesNotWriteBackAStaleFinalizerList(t *testing.T) {
 	})
 	r := &MultiKueueReconciler{Client: c}
 
-	// Another controller finishes its own cleanup while the teardown is in
+	// Another controller finishes its own cleanup while this one is in
 	// flight, so cluster is now behind the API server.
 	current := &clusterv1.ManagedCluster{}
 	if err := c.Get(ctx, types.NamespacedName{Name: "cluster1"}, current); err != nil {
@@ -421,7 +422,7 @@ func TestFinalizeDoesNotWriteBackAStaleFinalizerList(t *testing.T) {
 		t.Fatalf("removing the foreign finalizer: %v", err)
 	}
 
-	if err := r.finalizeManagedCluster(ctx, cluster, false); err != nil {
+	if err := r.finalizeManagedCluster(ctx, cluster); err != nil {
 		t.Fatalf("finalizeManagedCluster() error = %v", err)
 	}
 
@@ -501,7 +502,7 @@ func TestReconcileFinalizesDeletingCluster(t *testing.T) {
 	}
 }
 
-// The MultiKueueConfig is shared: a cluster registered while this teardown is
+// The MultiKueueConfig is shared: a cluster registered while this cleanup is
 // in flight appends itself to the same object. Deleting a config that looked
 // empty in a cache-backed read would take that cluster's routing with it, so
 // the delete has to name the exact object that was read.
@@ -526,7 +527,7 @@ func TestRemoveFromMultiKueueConfigWillNotDeleteANewerConfig(t *testing.T) {
 		t.Fatalf("registering cluster2: %v", err)
 	}
 
-	// Serve the stale copy to the teardown, as a lagging cache would.
+	// Serve the stale copy to the cleanup, as a lagging cache would.
 	r.Client = staleReader{Client: c, obj: cfg}
 
 	err := r.removeFromMultiKueueConfig(ctx, "cluster1")

@@ -72,8 +72,8 @@ func (r *ClusterBootstrap) ensureKueue(ctx context.Context) error {
 	err := r.Get(ctx, key, kueue)
 	if err == nil {
 		// A Kueue the cluster already had is adopted, not owned: the Tekton
-		// framework is added to it, but it is deliberately left unstamped so
-		// the teardown knows not to delete it.
+		// framework is added to it, but it is deliberately left unstamped, so
+		// nothing can mistake it for one the addon created.
 		klog.V(4).Infof("Kueue %s already exists.", kueueName)
 		patch := client.MergeFrom(kueue.DeepCopy())
 		//If KueueCR  Allready Exists then Patch.
