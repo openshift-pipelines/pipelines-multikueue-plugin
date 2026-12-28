@@ -118,19 +118,22 @@ Point `KUBECONFIG` at the hub cluster, generate a release manifest for your imag
 
 ```sh
 export IMG=quay.io/<account>/pipelines-multikueue-controller:dev
+export NAMESPACE=openshift-pipelines
 
-kubectl create namespace tekton-kueue \
+kubectl create namespace "$NAMESPACE" \
   --dry-run=client -o yaml | kubectl apply -f -
 
-make release IMG="$IMG" VERSION=dev
+make release IMG="$IMG" VERSION=dev NAMESPACE="$NAMESPACE"
 kubectl apply --server-side -f release/release-dev.yaml
 kubectl rollout status \
   deployment/pipelines-multikueue-plugin-controller \
-  -n tekton-kueue \
+  -n "$NAMESPACE" \
   --timeout=5m
 ```
 
-The `release` target updates the image in `config/kustomization.yaml` and writes the rendered manifest to `release/release-<version>.yaml`.
+The `release` target updates the image and the namespace in `config/kustomization.yaml` and writes the rendered manifest to `release/release-<version>.yaml`.
+
+The controller is deployed into `openshift-pipelines` by default. `NAMESPACE` overrides that, and it has to be the same value everywhere: pass it to every `make` target in one run, since `make release` is what stamps it into the manifest, and read `-n openshift-pipelines` in the commands below as your namespace. Exporting it once, as above, is the least error-prone way. `make apply`, which builds, releases and applies in one step, reads the same variable and waits on the Deployment in whichever namespace it installed it.
 
 Verify the generated MultiKueue resources:
 
@@ -187,7 +190,7 @@ Pointing an operator at a different release is a matter of setting its channel o
 
 ```sh
 kubectl set env deployment/pipelines-multikueue-plugin-controller \
-  -n tekton-kueue \
+  -n openshift-pipelines \
   PIPELINES_OPERATOR_CHANNEL=pipelines-1.25
 ```
 
@@ -225,7 +228,7 @@ Every Subscription the controller creates points at a `CatalogSource` in the `op
 
 ```sh
 kubectl set env deployment/pipelines-multikueue-plugin-controller \
-  -n tekton-kueue \
+  -n openshift-pipelines \
   PIPELINES_OPERATOR_CATALOG=custom-pipelines-catalog
 ```
 
@@ -244,7 +247,7 @@ The OpenShift Pipelines operator is installed on managed clusters, which are whe
 
 ```sh
 kubectl set env deployment/pipelines-multikueue-plugin-controller \
-  -n tekton-kueue \
+  -n openshift-pipelines \
   INSTALL_PIPELINES_ON_HUB=true
 ```
 
